@@ -139,6 +139,65 @@ pub(crate) async fn fetch_oc_agent_model(
 }
 
 
+/// On a key save for `runtime_type`, restore the agent rows a prior Disconnect
+/// deactivated, then, if no active agent holds the single global default seat,
+/// promote this runtime's newest eligible agent. The same queries as the Venice
+/// save arm in `ai_configure_and_save`, with the runtime type as a parameter
+/// (imported subagents, `role = 'sub' AND runtime_ref IS NOT NULL`, are never
+/// promoted; the demote runs first because `idx_ai_agents_default` is global).
+fn reactivate_runtime_agents_and_fill_default(
+    conn: &rusqlite::Connection,
+    runtime_type: &str,
+) -> Result<(), String> {
+    let reactivated = conn
+        .execute(
+            "UPDATE ai_agents SET is_active = 1 WHERE runtime_type = ?1 AND is_active = 0",
+            params![runtime_type],
+        )
+        .map_err(|e| format!("Failed to reactivate {} agents: {}", runtime_type, e))?;
+    eprintln!("[ai] {}: reactivated {} agent row(s) on save", runtime_type, reactivated);
+
+    let has_default: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM ai_agents WHERE is_active = 1 AND is_default = 1)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if has_default {
+        return Ok(());
+    }
+
+    let promote_target: Option<String> = conn
+        .query_row(
+            "SELECT id FROM ai_agents WHERE runtime_type = ?1 AND is_active = 1 \
+             AND NOT (role = 'sub' AND runtime_ref IS NOT NULL) \
+             ORDER BY created_at DESC LIMIT 1",
+            params![runtime_type],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Failed to look up {} default-reassignment candidate: {}", runtime_type, e))?;
+
+    match promote_target {
+        Some(new_default_id) => {
+            conn.execute("UPDATE ai_agents SET is_default = 0 WHERE is_default = 1", [])
+                .map_err(|e| format!("Failed to demote existing default before {} promote: {}", runtime_type, e))?;
+            conn.execute(
+                "UPDATE ai_agents SET is_default = 1 WHERE id = ?1",
+                params![new_default_id],
+            )
+            .map_err(|e| format!("Failed to promote new {} default agent: {}", runtime_type, e))?;
+            eprintln!("[ai] {}: promoted {} to is_default = 1 on save", runtime_type, new_default_id);
+        }
+        None => {
+            eprintln!("[ai] {}: no eligible agent to promote; default left unset", runtime_type);
+        }
+    }
+    Ok(())
+}
+
+
 /// Connection-config save: writes provider/model/endpoint/credentials to
 /// `ai_settings` + keychain. #2522 ADR-0063 Stage 2 / D7.1: narrowed —
 /// this used to also mutate the `AiConfig` singleton's `provider`/`model`
@@ -165,10 +224,10 @@ pub async fn ai_configure_and_save<R: tauri::Runtime>(
     // Validate the provider name up front (no AiProvider construction needed anymore —
     // dispatch resolves its own AiProvider per-request from ai_agents.runtime_type).
     match provider.as_str() {
-        "anthropic" | "openrouter" | "ollama" | "openclaw" | "venice" | "none" => {}
+        "anthropic" | "openrouter" | "ollama" | "openclaw" | "venice" | "hashference" | "none" => {}
         _ => return Err(format!("Unknown provider: {}", provider)),
     }
-    if matches!(provider.as_str(), "anthropic" | "openrouter" | "venice") && api_key.is_none() {
+    if matches!(provider.as_str(), "anthropic" | "openrouter" | "venice" | "hashference") && api_key.is_none() {
         return Err(format!("API key required for {}", provider));
     }
     if provider == "openclaw" && api_key.is_none() {
@@ -343,6 +402,16 @@ pub async fn ai_configure_and_save<R: tauri::Runtime>(
                         }
                     }
                 }
+                "hashference" => {
+                    // Hashference key is keychain-only (no legacy plaintext slot).
+                    crate::ai::credential_migration::write_hashference_key(&conn, key)?;
+                    crate::database::set_ai_setting(
+                        &conn,
+                        "hashference_configured_at",
+                        &chrono::Utc::now().to_rfc3339(),
+                    )?;
+                    reactivate_runtime_agents_and_fill_default(&conn, "hashference")?;
+                }
                 _ => {
                     // Ollama/none: no credential needed; preserve original behavior for safety
                     crate::database::set_ai_setting(&conn, "api_key", key)?;
@@ -455,6 +524,7 @@ pub fn ai_status(db: State<'_, DbState>) -> Result<serde_json::Value, String> {
             Some(base_url.clone()),
         ),
         AiProvider::Venice { api_key, .. } => ("venice", !api_key.is_empty(), None),
+        AiProvider::Hashference { api_key } => ("hashference", !api_key.is_empty(), None),
         AiProvider::None => ("none", false, None),
     };
     Ok(serde_json::json!({
@@ -618,7 +688,7 @@ fn ai_list_runtime_connections_db_phase(
     // `gateway_paired_at` precedent) — NOT from `connected`/keychain presence, which
     // is exactly what let a stale keychain leftover show green without the user ever
     // touching this provider this install (#2631).
-    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice"];
+    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice", "hashference"];
     let mut configured_markers = HashMap::with_capacity(runtime_types.len());
     for rt in runtime_types {
         let configured = match rt {
@@ -696,6 +766,11 @@ fn build_runtime_connection_info(rt: &str, db_phase: &RuntimeConnectionsDbPhase)
         "venice" => {
             // ADR-0065 D4: Venice reads from its own keychain slot.
             crate::ai::credential_migration::read_venice_key_from_snapshot(db_phase.settings.credentials())
+                .map(|k| mask_secret(&k))
+        }
+        "hashference" => {
+            // Hashference reads from its own keychain slot.
+            crate::ai::credential_migration::read_hashference_key_from_snapshot(db_phase.settings.credentials())
                 .map(|k| mask_secret(&k))
         }
         _ => None,
@@ -837,7 +912,7 @@ pub async fn ai_list_runtime_connections(
 
     // Phase 2 (§28.4): keychain-only, outside the lock — db.0 is free for every other
     // command (including ai_chat_stream's dispatch path) while this runs.
-    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice"];
+    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice", "hashference"];
     let mut out = Vec::with_capacity(runtime_types.len());
     for rt in runtime_types {
         out.push(resolve_runtime_connection_info_with_timeout(rt, db_phase.clone()).await);
@@ -858,7 +933,7 @@ fn ai_list_runtime_connections_impl(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<RuntimeConnectionInfo>, String> {
     let db_phase = ai_list_runtime_connections_db_phase(conn)?;
-    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice"];
+    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice", "hashference"];
     let out: Vec<RuntimeConnectionInfo> = runtime_types
         .iter()
         .map(|rt| build_runtime_connection_info(rt, &db_phase))
@@ -1175,6 +1250,79 @@ fn ai_disconnect_runtime_tracked(
                 }
             }
         }
+        "hashference" => {
+            // Same shape as the Venice arm above: clear the keychain key and the
+            // configured_at marker, then in one transaction deactivate Hashference
+            // agents and, only if no active default exists anywhere, promote the
+            // newest non-sub agent.
+            crate::ai::credential_migration::delete_hashference_key()?;
+            *changed = true;
+            let _ = conn.execute("DELETE FROM ai_settings WHERE key = 'hashference_configured_at'", []);
+
+            conn.execute("BEGIN", [])
+                .map_err(|e| format!("[AI_DISCONNECT_RUNTIME] Failed to begin transaction: {}", e))?;
+
+            let tx_result = (|| -> Result<(), String> {
+                let deactivated = conn
+                    .execute(
+                        "UPDATE ai_agents SET is_active = 0, is_default = 0 WHERE runtime_type = 'hashference'",
+                        [],
+                    )
+                    .map_err(|e| format!("Failed to deactivate hashference agents: {}", e))?;
+                eprintln!(
+                    "[AI_DISCONNECT_RUNTIME] hashference: deactivated {} agent row(s)",
+                    deactivated
+                );
+
+                let has_default: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM ai_agents WHERE is_active = 1 AND is_default = 1)",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(false);
+
+                if !has_default {
+                    let promote_target: Option<String> = conn
+                        .query_row(
+                            "SELECT id FROM ai_agents WHERE is_active = 1 AND role != 'sub' \
+                             ORDER BY created_at DESC LIMIT 1",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("Failed to look up default-reassignment candidate: {}", e))?;
+
+                    if let Some(ref new_default_id) = promote_target {
+                        conn.execute(
+                            "UPDATE ai_agents SET is_default = 1 WHERE id = ?1",
+                            rusqlite::params![new_default_id],
+                        )
+                        .map_err(|e| format!("Failed to promote new default agent: {}", e))?;
+                        eprintln!(
+                            "[AI_DISCONNECT_RUNTIME] hashference: promoted {} as new default",
+                            new_default_id
+                        );
+                    } else {
+                        eprintln!("[AI_DISCONNECT_RUNTIME] hashference: no eligible agent to promote; default left unset");
+                    }
+                }
+
+                Ok(())
+            })();
+
+            match tx_result {
+                Ok(()) => {
+                    conn.execute("COMMIT", [])
+                        .map_err(|e| format!("[AI_DISCONNECT_RUNTIME] Failed to commit transaction: {}", e))?;
+                    Ok(())
+                }
+                Err(e) => {
+                    let _ = conn.execute("ROLLBACK", []);
+                    Err(e)
+                }
+            }
+        }
         other => Err(format!("Unknown runtime type: {}", other)),
     }
 }
@@ -1354,6 +1502,76 @@ pub fn remove_venice_key<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<
     // #740 PR 3a: after the key is deleted.
     crate::connection_event::emit_connections_changed(&app, "venice");
     Ok(())
+}
+
+
+
+/// Validate a Hashference API key with `GET {base}/account` (200 = valid,
+/// 401/403 = rejected). Not `/models`, which answers 200 without any key.
+/// An empty or missing `api_key` falls back to the stored keychain key, the
+/// same contract as `validate_venice_key` (the card's Test button sends a
+/// blank field when a key is already saved).
+#[tauri::command]
+pub async fn validate_hashference_key(api_key: Option<String>, db: State<'_, DbState>) -> Result<(), String> {
+    eprintln!("[HASHFERENCE_VALIDATE] Validating API key");
+
+    let key = match api_key.filter(|k| !k.trim().is_empty()) {
+        Some(k) => k,
+        None => {
+            eprintln!("[HASHFERENCE_VALIDATE] No key provided; falling back to stored key");
+            let conn = db.0.lock().map_err(|e| e.to_string())?;
+            let stored = crate::ai::credential_migration::read_hashference_key(&conn);
+            drop(conn);
+            match stored {
+                Some(k) => k,
+                None => {
+                    eprintln!("[HASHFERENCE_VALIDATE] Failed: no API key provided and no stored key found");
+                    return Err("No API key provided and no stored key found".to_string());
+                }
+            }
+        }
+    };
+
+    validate_hashference_key_at(&super::openrouter::hashference_api_base(), &key).await
+}
+
+
+/// The network half of `validate_hashference_key`, split out so tests can
+/// call it without a `State`.
+pub(crate) async fn validate_hashference_key_at(base: &str, key: &str) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+    let url = format!("{}/account", base);
+    let res = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", key.trim()))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Hashference API: {}", e))?;
+
+    let status = res.status();
+    if status.is_success() {
+        eprintln!("[HASHFERENCE_VALIDATE] Key validated successfully");
+        return Ok(());
+    }
+    let body = res.text().await.unwrap_or_default();
+    eprintln!(
+        "[HASHFERENCE_VALIDATE] Failed: HTTP {} - {}",
+        status,
+        crate::ai::chat::redact_secret_value(&body, Some(key.trim()))
+    );
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        Err("Invalid Hashference API key. Get a key at https://hashference.com".to_string())
+    } else {
+        Err(format!(
+            "Hashference API error ({}): {}",
+            status,
+            crate::ai::chat::redact_secret_value(&body, Some(key.trim()))
+        ))
+    }
 }
 
 
@@ -1654,7 +1872,7 @@ mod runtime_connections_tests {
         // roster (all five, connected or not) still gets it. See
         // `test_list_runtime_connections_configured_this_install_gates_card_visibility`
         // below for the configured/unconfigured contract assertions the frontend relies on.
-        assert_eq!(out.len(), 5, "should always report exactly the five known runtime types — filtering to configured-only happens in the frontend, not this command");
+        assert_eq!(out.len(), 6, "should always report exactly the six known runtime types — filtering to configured-only happens in the frontend, not this command");
 
         // B3 Req 2: explicit-connection semantics — an agent existing on ollama does
         // NOT imply "connected" anymore; `ollama_endpoint` must be explicitly set.
@@ -2314,6 +2532,39 @@ mod runtime_connections_tests {
 
     }
 
+    /// Hashference disconnect: clears the key and marker, deactivates its
+    /// agents, and fills the default seat it vacated.
+    #[test]
+    #[serial(keychain_override)]
+    fn test_disconnect_hashference_promotes_fallback_when_hashference_was_default() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _kc = KeychainGuard::set();
+
+        let conn = make_conn();
+        crate::ai::credential_migration::write_hashference_key(&conn, "HF-key-to-remove").unwrap();
+        conn.execute(
+            "INSERT INTO ai_settings (key, value) VALUES ('hashference_configured_at', '2026-12-17T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        seed_agent_with_role(&conn, "hf-main", Some("hashference"), "main", true, "2026-01-01T00:00:00Z");
+        seed_agent_with_role(&conn, "other-agent", Some("anthropic"), "main", false, "2026-01-02T00:00:00Z");
+
+        let result = ai_disconnect_runtime_impl("hashference", &conn);
+        assert!(result.is_ok(), "hashference disconnect should succeed: {:?}", result);
+
+        let (active, default): (i64, i64) = conn
+            .query_row("SELECT is_active, is_default FROM ai_agents WHERE id = 'hf-main'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((active, default), (0, 0), "hashference agent must be deactivated and demoted");
+        let other_is_default: i64 = conn
+            .query_row("SELECT is_default FROM ai_agents WHERE id = 'other-agent'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(other_is_default, 1, "the other active agent must fill the empty default seat");
+        assert_eq!(crate::ai::credential_migration::read_hashference_key(&conn), None, "key must be deleted");
+        assert!(crate::database::get_ai_setting(&conn, "hashference_configured_at").is_none(), "marker must be cleared");
+    }
+
     /// D21 (#2649): disconnect must PRESERVE chat_sessions.agent_id for sessions
     /// bound to a now-deactivated OC agent — NOT NULL it out. This is an intentional
     /// reversal of the prior PR2 (#2647/#2648) behavior: NULLing the binding routed
@@ -2560,7 +2811,7 @@ mod d26_keychain_lock_decoupling_tests {
         let out = ai_list_runtime_connections(db_state)
             .await
             .expect("async command should succeed against a mocked keychain");
-        assert_eq!(out.len(), 5, "must always report exactly the five known runtime types");
+        assert_eq!(out.len(), 6, "must always report exactly the six known runtime types");
         let anthropic = out.iter().find(|c| c.runtime_type == "anthropic").unwrap();
         assert!(anthropic.connected, "anthropic key was written, should be connected");
     }
@@ -2591,7 +2842,7 @@ mod d26_keychain_lock_decoupling_tests {
             .expect("a stalled single-card keychain read must degrade to a per-card error, not fail the whole command");
         let elapsed = start.elapsed();
 
-        assert_eq!(out.len(), 5, "all five cards must still be returned, including the stalled one");
+        assert_eq!(out.len(), 6, "all six cards must still be returned, including the stalled one");
         let anthropic = out.iter().find(|c| c.runtime_type == "anthropic").unwrap();
         assert!(!anthropic.connected, "a timed-out keychain read must report disconnected, not silently succeed");
         assert!(
@@ -2768,7 +3019,7 @@ mod status_unknown_740_tests {
         let app = setup();
 
         let out = ai_list_runtime_connections(app.state::<DbState>()).await.expect("command must succeed");
-        assert_eq!(out.len(), 5);
+        assert_eq!(out.len(), 6);
         for c in &out {
             assert!(!c.connected, "{}: nothing saved, so not connected", c.runtime_type);
             assert!(!c.status_unknown, "{}: a genuine absence must not be unknown", c.runtime_type);
@@ -3205,6 +3456,7 @@ pub fn ai_get_config(db: State<'_, DbState>) -> Result<serde_json::Value, String
                 AiProvider::Ollama { .. } => "ollama",
                 AiProvider::OpenClaw { .. } => "openclaw",
                 AiProvider::Venice { .. } => "venice",
+                AiProvider::Hashference { .. } => "hashference",
                 AiProvider::None => "none",
             };
             (true, provider_name, c.model.clone())
@@ -3242,7 +3494,7 @@ pub fn ai_get_config(db: State<'_, DbState>) -> Result<serde_json::Value, String
 /// investigation on the original bug.
 #[cfg(test)]
 fn connected_runtime_providers(conn: &rusqlite::Connection) -> Vec<(String, AiProvider)> {
-    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice"];
+    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice", "hashference"];
 
     runtime_types
         .iter()
@@ -3276,7 +3528,7 @@ fn connected_runtime_providers(conn: &rusqlite::Connection) -> Vec<(String, AiPr
 async fn connected_runtime_providers_async(
     settings: crate::ai::runtime_resolution::RuntimeSettingsSnapshot,
 ) -> Vec<(String, AiProvider)> {
-    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice"];
+    let runtime_types = ["openclaw", "openrouter", "anthropic", "ollama", "venice", "hashference"];
     let mut out = Vec::with_capacity(runtime_types.len());
 
     for rt in runtime_types {
@@ -3334,6 +3586,7 @@ async fn fetch_models_for_provider(
         AiProvider::Ollama { endpoint } => fetch_ollama_models(&endpoint).await,
         // ADR-0065 D5: Venice model list via its /models endpoint.
         AiProvider::Venice { api_key, .. } => fetch_venice_models(&api_key).await,
+        AiProvider::Hashference { api_key } => fetch_hashference_models(&api_key).await,
         AiProvider::None => Err("No AI provider configured".to_string()),
     }
 }
@@ -4275,6 +4528,109 @@ fn venice_models_base() -> String {
 }
 
 
+/// Fetch the Hashference model list from `{hashference_api_base()}/models`.
+/// OpenAI-compatible list with extra fields; Pane reads `id`, `name`,
+/// `context_length`, `supports_tools`, and `privacy`. `privacy` is relayed
+/// verbatim as the picker's trailing tag, the same contract as Venice's
+/// `tier_label`: no mapping, no Pane wording, no tag when absent or empty.
+async fn fetch_hashference_models(api_key: &str) -> Result<Vec<super::provider::ModelInfo>, String> {
+    use super::provider::ModelInfo;
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+
+    let url = format!("{}/models", hashference_models_base());
+    let response = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", api_key.trim()))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch Hashference models: {}", e))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let err_text = response.text().await.unwrap_or_default();
+        return Err(format!("Hashference API error ({}): {}", status, err_text));
+    }
+
+    #[derive(serde::Deserialize)]
+    struct HashferenceModel {
+        id: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        context_length: Option<u64>,
+        #[serde(default)]
+        supports_tools: Option<bool>,
+        #[serde(default)]
+        privacy: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct HashferenceModelsResponse {
+        data: Vec<HashferenceModel>,
+    }
+
+    let parsed: HashferenceModelsResponse = response
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse Hashference models: {}", e))?;
+
+    let models: Vec<ModelInfo> = parsed
+        .data
+        .into_iter()
+        .map(|m| ModelInfo {
+            name: m.name.filter(|n| !n.is_empty()).unwrap_or_else(|| m.id.clone()),
+            id: m.id,
+            provider: "hashference".to_string(),
+            context_length: m.context_length,
+            supported_parameters: None,
+            tier_label: m.privacy.filter(|s| !s.is_empty()),
+            supports_tee_attestation: None,
+            supports_e2ee: None,
+            // Absent renders the same as false, never "supported".
+            supports_function_calling: m.supports_tools,
+        })
+        .collect();
+
+    eprintln!("[HASHFERENCE-MODELS] Fetched {} models", models.len());
+    Ok(models)
+}
+
+
+// Test-only override for `fetch_hashference_models`'s base URL, the same
+// `#[cfg(test)]` thread_local shape as `test_set_venice_models_base`.
+#[cfg(test)]
+thread_local! {
+    static TEST_HASHFERENCE_MODELS_BASE: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+}
+
+
+#[cfg(test)]
+pub(crate) fn test_set_hashference_models_base(url: &str) {
+    TEST_HASHFERENCE_MODELS_BASE.with(|c| *c.borrow_mut() = Some(url.to_string()));
+}
+
+
+#[cfg(test)]
+pub(crate) fn test_clear_hashference_models_base() {
+    TEST_HASHFERENCE_MODELS_BASE.with(|c| *c.borrow_mut() = None);
+}
+
+
+fn hashference_models_base() -> String {
+    #[cfg(test)]
+    {
+        if let Some(u) = TEST_HASHFERENCE_MODELS_BASE.with(|c| c.borrow().clone()) {
+            return u;
+        }
+    }
+    super::openrouter::hashference_api_base()
+}
+
+
 #[tauri::command]
 pub async fn fetch_internal_provider_models(
     db: State<'_, DbState>,
@@ -4305,6 +4661,7 @@ pub async fn fetch_internal_provider_models(
             // by the primary-provider path at fetch_available_models.
             fetch_venice_models(&api_key).await
         }
+        AiProvider::Hashference { api_key } => fetch_hashference_models(&api_key).await,
         AiProvider::None => {
             Err("No internal provider configured. Configure in Settings → AI → Internal Provider.".to_string())
         }
@@ -5582,6 +5939,115 @@ mod f3_venice_save_promote_global_demote_tests {
         drop(conn);
         teardown();
     }
+
+    /// Hashference save: never steals an active foreign default, but still
+    /// reactivates Hashference agents a prior Disconnect deactivated.
+    #[tokio::test]
+    #[serial(pane_test_root, keychain_override)]
+    async fn test_hashference_save_must_not_steal_default_from_foreign_provider() {
+        let _kc = KeychainGuard::set();
+        let (app, _fs_dir) = setup();
+
+        let now = chrono::Utc::now().to_rfc3339();
+        {
+            let conn_state = app.state::<DbState>();
+            let conn = conn_state.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO ai_agents (id, name, slug, role, is_default, is_active, workspace_path, runtime_type, created_at, updated_at)
+                 VALUES ('anthropic-default-id', 'Opal', 'opal', 'main', 1, 1, 'anthropic-default-id', 'anthropic', ?1, ?1)",
+                rusqlite::params![now],
+            )
+            .expect("failed to seed pre-existing anthropic default agent");
+            conn.execute(
+                "INSERT INTO ai_agents (id, name, slug, role, is_default, is_active, workspace_path, runtime_type, created_at, updated_at)
+                 VALUES ('hf-agent-id', 'HF Agent', 'hf-agent', 'sub', 0, 0, 'hf-agent-id', 'hashference', ?1, ?1)",
+                rusqlite::params![now],
+            )
+            .expect("failed to seed pre-existing deactivated hashference agent");
+        }
+
+        let db_state = app.state::<DbState>();
+        let result = ai_configure_and_save(
+            app.handle().clone(),
+            "hashference".to_string(),
+            Some("a-test-hashference-key-1234".to_string()),
+            None,
+            None,
+            None,
+            db_state,
+        )
+        .await;
+        assert!(result.is_ok(), "ai_configure_and_save('hashference') must succeed: {:?}", result);
+
+        let conn_state = app.state::<DbState>();
+        let conn = conn_state.0.lock().unwrap();
+        let anthropic_is_default: i64 = conn
+            .query_row("SELECT is_default FROM ai_agents WHERE id = 'anthropic-default-id'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(anthropic_is_default, 1, "an active foreign default must survive a Hashference save");
+        let (hf_active, hf_default): (i64, i64) = conn
+            .query_row("SELECT is_active, is_default FROM ai_agents WHERE id = 'hf-agent-id'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(hf_active, 1, "the hashference agent must be reactivated on save");
+        assert_eq!(hf_default, 0, "hashference must NOT be promoted while a foreign default is active");
+        assert!(
+            crate::database::get_ai_setting(&conn, "hashference_configured_at").is_some(),
+            "save must stamp hashference_configured_at so the card shows as configured"
+        );
+        assert_eq!(
+            crate::ai::credential_migration::read_hashference_key(&conn).as_deref(),
+            Some("a-test-hashference-key-1234"),
+            "the key must be stored in Hashference's own keychain slot"
+        );
+        drop(conn);
+        teardown();
+    }
+
+    /// Hashference save fills an empty default seat.
+    #[tokio::test]
+    #[serial(pane_test_root, keychain_override)]
+    async fn test_hashference_save_promotes_when_no_default_exists_anywhere() {
+        let _kc = KeychainGuard::set();
+        let (app, _fs_dir) = setup();
+
+        let now = chrono::Utc::now().to_rfc3339();
+        {
+            let conn_state = app.state::<DbState>();
+            let conn = conn_state.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO ai_agents (id, name, slug, role, is_default, is_active, workspace_path, runtime_type, created_at, updated_at)
+                 VALUES ('hf-agent-id', 'HF Agent', 'hf-agent', 'main', 0, 0, 'hf-agent-id', 'hashference', ?1, ?1)",
+                rusqlite::params![now],
+            )
+            .expect("failed to seed pre-existing deactivated hashference agent");
+        }
+
+        let db_state = app.state::<DbState>();
+        let result = ai_configure_and_save(
+            app.handle().clone(),
+            "hashference".to_string(),
+            Some("a-test-hashference-key-1234".to_string()),
+            None,
+            None,
+            None,
+            db_state,
+        )
+        .await;
+        assert!(result.is_ok(), "ai_configure_and_save('hashference') must succeed: {:?}", result);
+
+        let conn_state = app.state::<DbState>();
+        let conn = conn_state.0.lock().unwrap();
+        let (hf_active, hf_default): (i64, i64) = conn
+            .query_row("SELECT is_active, is_default FROM ai_agents WHERE id = 'hf-agent-id'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((hf_active, hf_default), (1, 1), "hashference must be reactivated and promoted into the empty seat");
+        let default_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM ai_agents WHERE is_default = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(default_count, 1);
+        drop(conn);
+        teardown();
+    }
 }
 
 
@@ -6179,5 +6645,115 @@ mod connections_changed_event_tests {
                 .is_none(),
             "the key must be gone"
         );
+    }
+}
+
+
+#[cfg(test)]
+mod hashference_models_and_validate_tests {
+    /// Fields Pane reads from Hashference's /models: id, name, context_length,
+    /// supports_tools (as supports_function_calling) and privacy (as the
+    /// trailing tier tag). Absent flags stay None, never Some(false)/Some(true).
+    #[tokio::test]
+    async fn test_fetch_hashference_models_maps_fields() {
+        let mut server = mockito::Server::new_async().await;
+        let _m = server.mock("GET", "/models")
+            .match_header("authorization", "Bearer test-fake-hashference-key")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"object":"list","data":[
+                    {"id":"model-a","name":"Model A","context_length":131072,"supports_tools":true,"privacy":"private","protocol":"responses"},
+                    {"id":"model-b","name":"","supports_tools":false,"privacy":""},
+                    {"id":"model-c"}
+                ]}"#,
+            )
+            .create_async()
+            .await;
+
+        super::test_set_hashference_models_base(&server.url());
+        let result = super::fetch_hashference_models("test-fake-hashference-key").await;
+        super::test_clear_hashference_models_base();
+
+        let models = result.expect("fetch_hashference_models should succeed against the mock");
+        assert_eq!(models.len(), 3);
+
+        let a = models.iter().find(|m| m.id == "model-a").unwrap();
+        assert_eq!(a.name, "Model A");
+        assert_eq!(a.provider, "hashference");
+        assert_eq!(a.context_length, Some(131072));
+        assert_eq!(a.supports_function_calling, Some(true));
+        assert_eq!(a.tier_label.as_deref(), Some("private"));
+
+        let b = models.iter().find(|m| m.id == "model-b").unwrap();
+        assert_eq!(b.name, "model-b", "an empty name falls back to the id");
+        assert_eq!(b.supports_function_calling, Some(false));
+        assert_eq!(b.tier_label, None, "an empty privacy value renders no tag");
+
+        let c = models.iter().find(|m| m.id == "model-c").unwrap();
+        assert_eq!(c.name, "model-c");
+        assert_eq!(c.context_length, None);
+        assert_eq!(c.supports_function_calling, None, "absent supports_tools must stay None");
+        assert_eq!(c.tier_label, None);
+    }
+
+    /// A non-2xx /models answer is an error naming Hashference.
+    #[tokio::test]
+    async fn test_fetch_hashference_models_http_error() {
+        let mut server = mockito::Server::new_async().await;
+        let _m = server.mock("GET", "/models").with_status(500).with_body("boom").create_async().await;
+        super::test_set_hashference_models_base(&server.url());
+        let result = super::fetch_hashference_models("test-fake-hashference-key").await;
+        super::test_clear_hashference_models_base();
+        let err = result.expect_err("500 must be an error");
+        assert!(err.contains("Hashference"), "got: {}", err);
+    }
+
+    /// 200 from GET /account means the key is valid.
+    #[tokio::test]
+    async fn test_validate_hashference_key_ok() {
+        let mut server = mockito::Server::new_async().await;
+        let m = server.mock("GET", "/account")
+            .match_header("authorization", "Bearer good-key")
+            .with_status(200)
+            .with_body(r#"{"id":"acct"}"#)
+            .create_async()
+            .await;
+        let result = super::validate_hashference_key_at(&server.url(), "good-key").await;
+        assert!(result.is_ok(), "got: {:?}", result);
+        m.assert_async().await;
+    }
+
+    /// 401 from GET /account is a clear invalid-key message, and the key
+    /// itself never appears in the error.
+    #[tokio::test]
+    async fn test_validate_hashference_key_rejected() {
+        let mut server = mockito::Server::new_async().await;
+        let _m = server.mock("GET", "/account")
+            .with_status(401)
+            .with_body(r#"{"error":"bad key bad-key-secret-123"}"#)
+            .create_async()
+            .await;
+        let err = super::validate_hashference_key_at(&server.url(), "bad-key-secret-123")
+            .await
+            .expect_err("401 must be an error");
+        assert!(err.contains("Invalid Hashference API key"), "got: {}", err);
+        assert!(!err.contains("bad-key-secret-123"), "the key must never appear in the error");
+    }
+
+    /// Any other status is an error that names Hashference and redacts the key.
+    #[tokio::test]
+    async fn test_validate_hashference_key_other_error_redacts_key() {
+        let mut server = mockito::Server::new_async().await;
+        let _m = server.mock("GET", "/account")
+            .with_status(503)
+            .with_body("upstream echoed key-xyz-987")
+            .create_async()
+            .await;
+        let err = super::validate_hashference_key_at(&server.url(), "key-xyz-987")
+            .await
+            .expect_err("503 must be an error");
+        assert!(err.contains("Hashference API error"), "got: {}", err);
+        assert!(!err.contains("key-xyz-987"), "the key must never appear in the error: {}", err);
     }
 }

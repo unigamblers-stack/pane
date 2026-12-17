@@ -84,6 +84,10 @@ pub const KEYCHAIN_ACCOUNT_BRAVE_KEY: &str = "ai_brave_key";
 /// plaintext fallback (same posture as `KEYCHAIN_ACCOUNT_BRAVE_KEY` / `read_brave_key`).
 pub const KEYCHAIN_ACCOUNT_VENICE_KEY: &str = "ai_venice_key";
 
+/// Hashference API key keychain account. Keychain-only, like Venice: the
+/// provider postdates the plaintext era, so there is no legacy slot.
+pub const KEYCHAIN_ACCOUNT_HASHFERENCE_KEY: &str = "ai_hashference_key";
+
 /// B3 (#2565): map a key-based `runtime_type` to its dedicated keychain
 /// account. Returns `None` for runtime types that don't use a keychain API
 /// key (`ollama`, `openclaw` — the latter uses `KEYCHAIN_ACCOUNT_GATEWAY_TOKEN`
@@ -94,6 +98,8 @@ fn provider_keychain_account(runtime_type: &str) -> Option<&'static str> {
         "openrouter" => Some(KEYCHAIN_ACCOUNT_OPENROUTER_KEY),
         // ADR-0065 D4: Venice key is keychain-only (no legacy plaintext slot).
         "venice" => Some(KEYCHAIN_ACCOUNT_VENICE_KEY),
+        // Hashference key is keychain-only (no legacy plaintext slot).
+        "hashference" => Some(KEYCHAIN_ACCOUNT_HASHFERENCE_KEY),
         _ => None,
     }
 }
@@ -1080,6 +1086,58 @@ pub fn delete_venice_key() -> Result<(), String> {
     Ok(())
 }
 
+/// Read the Hashference API key from the keychain. Keychain-only, the same
+/// posture as `read_venice_key`: no migration-flag branch, no plaintext fallback.
+pub fn read_hashference_key(_conn: &Connection) -> Option<String> {
+    match crate::keychain::get_password(KEYCHAIN_ACCOUNT_HASHFERENCE_KEY) {
+        Ok(v) => v,
+        Err(e) => {
+            log_credential!(
+                "[CREDENTIAL-MIGRATION] read_hashference_key: keychain READ ERROR: {}; unavailable, not 'not configured'",
+                e
+            );
+            None
+        }
+    }
+}
+
+/// Keychain-only Hashference key read for callers holding a snapshot.
+pub fn read_hashference_key_from_snapshot(snapshot: &CredentialDbSnapshot) -> Option<String> {
+    read_hashference_key_outcome_from_snapshot(snapshot).into_option()
+}
+
+/// Same read as `read_hashference_key_from_snapshot`, but keeps a key-store read
+/// failure (`ReadError`) distinct from "no key saved" (`Absent`).
+pub fn read_hashference_key_outcome_from_snapshot(_snapshot: &CredentialDbSnapshot) -> CredentialRead {
+    match crate::keychain::get_password(KEYCHAIN_ACCOUNT_HASHFERENCE_KEY) {
+        Ok(Some(key)) => CredentialRead::Found(key),
+        Ok(None) => CredentialRead::Absent,
+        Err(e) => {
+            log_credential!(
+                "[CREDENTIAL-MIGRATION] read_hashference_key_from_snapshot: keychain READ ERROR: {}; unavailable",
+                e
+            );
+            CredentialRead::ReadError
+        }
+    }
+}
+
+/// Write the Hashference API key to the keychain. No plaintext counterpart.
+pub fn write_hashference_key(_conn: &Connection, key: &str) -> Result<(), String> {
+    crate::keychain::store_password(KEYCHAIN_ACCOUNT_HASHFERENCE_KEY, key)
+        .map_err(|e| format!("Failed to store Hashference key in keychain: {}", e))?;
+    eprintln!("[CREDENTIAL-MIGRATION] write_hashference_key: stored in keychain");
+    Ok(())
+}
+
+/// Delete the Hashference API key from the keychain on disconnect.
+pub fn delete_hashference_key() -> Result<(), String> {
+    crate::keychain::delete_password(KEYCHAIN_ACCOUNT_HASHFERENCE_KEY)
+        .map_err(|e| format!("Failed to delete Hashference key from keychain: {}", e))?;
+    eprintln!("[CREDENTIAL-MIGRATION] delete_hashference_key: removed from keychain");
+    Ok(())
+}
+
 // ─── Tests ─────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -1693,6 +1751,61 @@ mod tests {
         assert_eq!(KEYCHAIN_ACCOUNT_VENICE_KEY, "ai_venice_key");
     }
 
+    /// Hashference: write → read round-trip via mock keychain; never ai_settings.
+    #[test]
+    #[serial(keychain_override)]
+    fn test_write_hashference_key_then_read_hashference_key_round_trips_via_mock_keychain() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+
+        let conn = setup_in_memory_db();
+        let _kc = KeychainGuard::set();
+
+        assert_eq!(read_hashference_key(&conn), None, "must be None before any write");
+        write_hashference_key(&conn, "HF-test-key-1234567890").expect("write_hashference_key must succeed against MockKeychain");
+        assert_eq!(
+            read_hashference_key(&conn).as_deref(),
+            Some("HF-test-key-1234567890"),
+            "read_hashference_key must return exactly what write_hashference_key stored"
+        );
+        assert_eq!(get_plain(&conn, "ai_hashference_key"), None, "write_hashference_key must never touch ai_settings");
+        assert_eq!(read_venice_key(&conn), None, "the Hashference key must not land in Venice's slot");
+    }
+
+    /// Hashference: delete clears the key from the keychain.
+    #[test]
+    #[serial(keychain_override)]
+    fn test_delete_hashference_key_clears_it() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+
+        let conn = setup_in_memory_db();
+        let _kc = KeychainGuard::set();
+
+        write_hashference_key(&conn, "HF-to-delete-999").unwrap();
+        assert_eq!(read_hashference_key(&conn).as_deref(), Some("HF-to-delete-999"));
+        delete_hashference_key().expect("delete_hashference_key must succeed against MockKeychain");
+        assert_eq!(read_hashference_key(&conn), None, "read_hashference_key must be None after delete");
+    }
+
+    /// Hashference: keychain account name and provider mapping.
+    #[test]
+    fn test_hashference_key_account_name_and_provider_mapping() {
+        assert_eq!(KEYCHAIN_ACCOUNT_HASHFERENCE_KEY, "ai_hashference_key");
+        assert_eq!(provider_keychain_account("hashference"), Some(KEYCHAIN_ACCOUNT_HASHFERENCE_KEY));
+    }
+
+    /// Hashference: no plaintext fallback in any migration regime.
+    #[test]
+    #[serial(keychain_override)]
+    fn test_read_hashference_key_from_snapshot_no_plaintext_fallback() {
+        let _lock = TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _kc = KeychainGuard::set();
+
+        let conn = setup_in_memory_db();
+        set_plain(&conn, "api_key", "should-never-be-returned-for-hashference");
+        let snapshot = CredentialDbSnapshot::capture(&conn);
+        assert_eq!(read_hashference_key_from_snapshot(&snapshot), None);
+    }
+
     /// ADR-0065 D4: `read_venice_key_from_snapshot` must NOT fall back to plaintext
     /// `ai_settings.api_key` even when the migration flag is unset (pre-migration
     /// regime) and a stale plaintext value is present. Venice postdates ADR-0044
@@ -2213,6 +2326,22 @@ mod credential_read_outcome_740_tests {
         let _kc = KeychainGuard::set();
         let snapshot = CredentialDbSnapshot::capture(&conn);
         assert_eq!(read_venice_key_outcome_from_snapshot(&snapshot), CredentialRead::Absent);
+    }
+
+    /// Hashference key: read error is `ReadError`; nothing saved is `Absent`.
+    #[test]
+    #[serial(keychain_override)]
+    fn hashference_key_read_error_vs_absent() {
+        let conn = setup_db(true);
+        {
+            let _kc = KeychainGuard::set_with(Box::new(erroring_on(KEYCHAIN_ACCOUNT_HASHFERENCE_KEY)));
+            let snapshot = CredentialDbSnapshot::capture(&conn);
+            assert_eq!(read_hashference_key_outcome_from_snapshot(&snapshot), CredentialRead::ReadError);
+            assert_eq!(read_hashference_key_from_snapshot(&snapshot), None);
+        }
+        let _kc = KeychainGuard::set();
+        let snapshot = CredentialDbSnapshot::capture(&conn);
+        assert_eq!(read_hashference_key_outcome_from_snapshot(&snapshot), CredentialRead::Absent);
     }
 
     /// `CredentialRead`'s `Debug` output must never carry the key itself, so an

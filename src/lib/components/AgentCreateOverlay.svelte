@@ -124,6 +124,7 @@
     anthropic: 'Anthropic',
     ollama: 'Ollama',
     venice: 'Venice',
+    hashference: 'Hashference',
     openclaw: 'OpenClaw',
   };
   let runtimeOptions = $state<RuntimeConnectionInfo[]>([]);
@@ -317,6 +318,8 @@
         // dispatch, even though the provider button above and `resolveRuntimeTypeForCreate`
         // both already accept it as a valid `selectedProvider` value.
         await invoke('validate_venice_key', { apiKey });
+      } else if (selectedProvider === 'hashference') {
+        await invoke('validate_hashference_key', { apiKey });
       } else if (selectedProvider === 'ollama') {
         const ok = await invoke<boolean>('ollama_probe_two_step', { endpoint: apiKey });
         if (!ok) throw new Error('Ollama not reachable at that endpoint');
@@ -747,6 +750,11 @@
             class:active={selectedProvider === 'venice'}
             onclick={() => { selectedProvider = 'venice'; connectionStatus = 'not-tested'; apiKey = ''; }}
           >Venice</button>
+          <button
+            class="agent-conn-provider-btn"
+            class:active={selectedProvider === 'hashference'}
+            onclick={() => { selectedProvider = 'hashference'; connectionStatus = 'not-tested'; apiKey = ''; }}
+          >Hashference</button>
           <button
             class="agent-conn-provider-btn"
             class:active={selectedProvider === 'ollama'}

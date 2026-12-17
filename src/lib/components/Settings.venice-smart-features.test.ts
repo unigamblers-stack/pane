@@ -113,6 +113,22 @@ describe('C50 (#3171 PR 1) D — provider-label text includes a Venice arm', () 
   });
 });
 
+describe('Hashference as a Smart Features internal provider', () => {
+  it('is in the key-provider universe the dropdown filters on', () => {
+    expect(SOURCE).toMatch(/INTERNAL_FEATURES_KEY_PROVIDER_TYPES = \[[^\]]*'hashference'[^\]]*\]/);
+  });
+
+  it('the dropdown option label and the change handler both name Hashference', () => {
+    const selectMatch = SOURCE.match(
+      /<select class="select-input" bind:value=\{internalProvider\}[\s\S]*?<\/select>/
+    );
+    expect(selectMatch![0]).toMatch(/opt\.runtime_type === 'hashference' \? 'Hashference'/);
+    const fnMatch = SOURCE.match(/async function handleInternalProviderChange\(\)[\s\S]*?\n  \}/);
+    expect(fnMatch![0]).toMatch(/internalProvider === 'hashference' \? 'Hashference'/);
+    expect(fnMatch![0]).toMatch(/internalProvider === 'venice' \|\| internalProvider === 'hashference'\)/);
+  });
+});
+
 describe('C50 (#3171 PR 1) E — Ollama is always offered, independent of Provider Connections', () => {
   it('the dropdown always appends a static Ollama <option>, never gated by settingsConnections', () => {
     const selectMatch = SOURCE.match(

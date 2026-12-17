@@ -27,7 +27,7 @@ pub const EVENT_CONNECTIONS_CHANGED: &str = "pane-connections-changed";
 #[derive(Debug, Clone, Serialize)]
 pub struct ConnectionsChangedPayload<'a> {
     /// The runtime whose connection changed: one of `anthropic`,
-    /// `openrouter`, `ollama`, `openclaw`, or `venice`.
+    /// `openrouter`, `ollama`, `openclaw`, `venice`, or `hashference`.
     pub runtime_type: &'a str,
 }
 
@@ -482,7 +482,7 @@ mod source_scan {
 
     /// Credential helpers whose call changes a provider's `connected`.
     pub const CREDENTIAL_WRITE_CALLS: &[&str] =
-        &["write_provider_key", "write_venice_key", "delete_venice_key", "write_gateway_token"];
+        &["write_provider_key", "write_venice_key", "delete_venice_key", "write_hashference_key", "delete_hashference_key", "write_gateway_token"];
     /// Key-store accounts that hold a provider credential.
     pub const PROVIDER_ACCOUNTS: &[&str] = &[
         "KEYCHAIN_ACCOUNT_PROVIDER_KEY",
@@ -490,6 +490,7 @@ mod source_scan {
         "KEYCHAIN_ACCOUNT_OPENROUTER_KEY",
         "KEYCHAIN_ACCOUNT_GATEWAY_TOKEN",
         "KEYCHAIN_ACCOUNT_VENICE_KEY",
+        "KEYCHAIN_ACCOUNT_HASHFERENCE_KEY",
     ];
     /// `ai_settings` keys that `connected` reads (`RuntimeSettingsSnapshot`:
     /// `endpoint` for OpenClaw, `ollama_endpoint` for Ollama, and the
@@ -686,6 +687,12 @@ mod tests {
          "the Venice key-store primitive"),
         ("ai/credential_migration.rs::delete_venice_key", Rule::Delegates,
          "the Venice key-store primitive"),
+        ("ai/credential_migration.rs::write_hashference_key", Rule::Delegates,
+         "the Hashference key-store primitive"),
+        ("ai/credential_migration.rs::delete_hashference_key", Rule::Delegates,
+         "the Hashference key-store primitive"),
+        ("ai/connections.rs::reactivate_runtime_agents_and_fill_default", Rule::Delegates,
+         "reactivates a runtime's agents on key save; its only caller, ai_configure_and_save, emits"),
         ("ai/credential_migration.rs::write_gateway_token", Rule::Delegates,
          "the OpenClaw gateway-token key-store primitive"),
         // Writers that need no event, and why.
@@ -747,7 +754,7 @@ mod tests {
     /// own channel only, never on `pane-data-changed` (which queues a sync push).
     #[test]
     fn test_emit_connections_changed_fires_once_with_exact_payload() {
-        for rt in ["anthropic", "openrouter", "ollama", "openclaw", "venice"] {
+        for rt in ["anthropic", "openrouter", "ollama", "openclaw", "venice", "hashference"] {
             let app = tauri::test::mock_app();
             let (fired, data_changed) = capture_events(app.handle());
 

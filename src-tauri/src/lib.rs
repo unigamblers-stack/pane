@@ -1138,6 +1138,7 @@ pub fn run() {
                                 AiProvider::Anthropic { api_key } => ("anthropic", api_key.clone(), None),
                                 AiProvider::OpenClaw { base_url, token, .. } => ("openclaw", token.clone(), Some(base_url.clone())),
                                 AiProvider::Venice { api_key, .. } => ("venice", api_key.clone(), None),
+                                AiProvider::Hashference { api_key } => ("hashference", api_key.clone(), None),
                                 _ => {
                                     eprintln!("[CONSOLIDATOR] Unsupported provider");
                                     return;
@@ -1558,6 +1559,7 @@ pub fn run() {
             ai::connections::remove_brave_key,
             // Venice API key management (ADR-0065 D4/D8)
             ai::connections::validate_venice_key,
+            ai::connections::validate_hashference_key,
             ai::connections::save_venice_key,
             ai::connections::venice_key_status,
             ai::connections::remove_venice_key,
@@ -2437,6 +2439,7 @@ fn complete_db_dependent_startup(
                             AiProvider::Anthropic { api_key } => ("anthropic", api_key.clone(), None),
                             AiProvider::OpenClaw { base_url, token, .. } => ("openclaw", token.clone(), Some(base_url.clone())),
                             AiProvider::Venice { api_key, .. } => ("venice", api_key.clone(), None),
+                            AiProvider::Hashference { api_key } => ("hashference", api_key.clone(), None),
                             _ => {
                                 eprintln!("[CONSOLIDATOR] Unsupported provider for startup consolidation");
                                 return;

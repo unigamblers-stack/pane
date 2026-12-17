@@ -160,6 +160,7 @@
     anthropic: 'Anthropic',
     ollama: 'Ollama',
     venice: 'Venice',
+    hashference: 'Hashference',
   };
   const RUNTIME_LOGOS: Record<string, string> = {
     openclaw: 'OC',
@@ -167,6 +168,7 @@
     anthropic: 'AN',
     ollama: 'OL',
     venice: 'VE',
+    hashference: 'HF',
   };
 
   let expanded = $state(false);
@@ -229,7 +231,7 @@
     }
   });
 
-  const isKeyProvider = $derived(info.runtime_type === 'anthropic' || info.runtime_type === 'openrouter' || info.runtime_type === 'venice');
+  const isKeyProvider = $derived(info.runtime_type === 'anthropic' || info.runtime_type === 'openrouter' || info.runtime_type === 'venice' || info.runtime_type === 'hashference');
   const isOllama = $derived(info.runtime_type === 'ollama');
   const isOpenClaw = $derived(info.runtime_type === 'openclaw');
 
@@ -355,6 +357,8 @@
     } else if (info.runtime_type === 'venice') {
       // ADR-0065 D8: validate via GET /api_keys/rate_limits
       await invoke('validate_venice_key', { apiKey: key });
+    } else if (info.runtime_type === 'hashference') {
+      await invoke('validate_hashference_key', { apiKey: key });
     }
   }
 

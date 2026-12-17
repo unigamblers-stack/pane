@@ -25,7 +25,7 @@ export interface CreateLocalAgentRequest {
   model?: string;
   description?: string;
   /** ADR-0063 D1 / #2522 Stage 6a: the runtime this new local agent is created under.
-   *  One of 'openclaw' | 'openrouter' | 'anthropic' | 'venice' | 'ollama'. Caller must resolve this
+   *  One of 'openclaw' | 'openrouter' | 'anthropic' | 'venice' | 'hashference' | 'ollama'. Caller must resolve this
    *  before calling createLocalAgent — the backend no longer picks it internally. */
   runtime_type: string;
 }

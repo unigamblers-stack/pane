@@ -40,6 +40,8 @@ impl Backend {
             crate::ai::provider::AiProvider::OpenClaw { .. } => Backend::OpenClaw,
             // ADR-0065 D1: Venice uses the OpenRouter-shaped backend for context-budget purposes.
             crate::ai::provider::AiProvider::Venice { .. } => Backend::OpenRouter,
+            // Hashference is OpenAI-shaped too; same backend for context-budget purposes.
+            crate::ai::provider::AiProvider::Hashference { .. } => Backend::OpenRouter,
             crate::ai::provider::AiProvider::None => Backend::Unknown,
         }
     }

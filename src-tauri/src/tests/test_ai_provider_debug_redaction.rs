@@ -69,6 +69,14 @@ mod tests {
         assert_redacted("Venice", &format!("{:?}", provider));
     }
 
+    #[test]
+    fn debug_redacts_hashference_api_key() {
+        let provider = AiProvider::Hashference {
+            api_key: SECRET_MARKER.to_string(),
+        };
+        assert_redacted("Hashference", &format!("{:?}", provider));
+    }
+
     /// One pass over every credential-bearing variant in the enum, so a
     /// future fifth variant with a key/token field cannot slip past this
     /// file unnoticed — the four tests above still exist too, each named
@@ -102,6 +110,12 @@ mod tests {
                 AiProvider::Venice {
                     api_key: SECRET_MARKER.to_string(),
                     include_system_prompt: false,
+                },
+            ),
+            (
+                "Hashference",
+                AiProvider::Hashference {
+                    api_key: SECRET_MARKER.to_string(),
                 },
             ),
         ];

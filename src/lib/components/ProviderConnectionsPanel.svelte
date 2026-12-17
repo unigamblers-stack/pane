@@ -3,7 +3,7 @@
 
   Container for the Settings › AI "Provider connections" section. Fetches
   `ai_list_runtime_connections` and renders one ProviderConnectionCard per runtime
-  type in the backend's fixed set (openclaw, openrouter, anthropic, ollama, venice —
+  type in the backend's fixed set (openclaw, openrouter, anthropic, ollama, venice, hashference —
   see commands.rs module comment) that passes the `configured_this_install` filter
   below (Blocker 3 / F1, #2455: a provider with no card is always addable via
   NewProviderModal — see the INVARIANT comment on that filter).

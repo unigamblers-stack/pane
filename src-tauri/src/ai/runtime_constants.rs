@@ -45,7 +45,7 @@ pub const RUNTIME_DEFAULT_JOB_CEILING: u32 = 200;
 /// right now. If they ever need to diverge (e.g. a future runtime that may
 /// browse but may not auto-continue), this constant is the one to edit —
 /// `ai::tools`'s own gate is untouched by that change.
-pub const API_RUNTIME_ALLOWLIST: [&str; 4] = ["anthropic", "openrouter", "ollama", "venice"];
+pub const API_RUNTIME_ALLOWLIST: [&str; 5] = ["anthropic", "openrouter", "ollama", "venice", "hashference"];
 
 /// §36.4/§4 of Reed's PR 5 scope audit: the cap on CONCURRENT nesting — "a
 /// spawn of a spawn is the floor." Not a stored counter: a turn's own depth

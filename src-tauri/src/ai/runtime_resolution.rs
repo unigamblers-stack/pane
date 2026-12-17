@@ -250,6 +250,17 @@ fn build_provider_with_read_status(
                 include_system_prompt: snapshot.venice_system_prompt_enabled,
             })
         }
+        "hashference" => {
+            // Hashference key is keychain-only (account `ai_hashference_key`), no
+            // plaintext fallback, the same posture as Venice.
+            let api_key = require_credential(
+                crate::ai::credential_migration::read_hashference_key_outcome_from_snapshot(
+                    &snapshot.credentials,
+                ),
+                "No Hashference API key configured. Set it up in Settings → AI.",
+            )?;
+            Ok(AiProvider::Hashference { api_key })
+        }
         other => Err((
             format!(
                 "Agent has an unrecognized runtime_type '{}'. This is a data integrity issue — \
@@ -1090,18 +1101,19 @@ mod tests {
         use super::*;
         use crate::ai::credential_migration::{
             KEYCHAIN_ACCOUNT_ANTHROPIC_KEY, KEYCHAIN_ACCOUNT_GATEWAY_TOKEN,
-            KEYCHAIN_ACCOUNT_OPENROUTER_KEY, KEYCHAIN_ACCOUNT_VENICE_KEY,
+            KEYCHAIN_ACCOUNT_HASHFERENCE_KEY, KEYCHAIN_ACCOUNT_OPENROUTER_KEY, KEYCHAIN_ACCOUNT_VENICE_KEY,
         };
         use crate::keychain::test_support::KeychainGuard;
         use crate::keychain::{KeychainFailureMode, MockKeychain};
         use serial_test::serial;
 
         /// Every keychain-backed runtime type and its account. Ollama has no keychain slot.
-        const KEYCHAIN_BACKED: [(&str, &str); 4] = [
+        const KEYCHAIN_BACKED: [(&str, &str); 5] = [
             ("anthropic", KEYCHAIN_ACCOUNT_ANTHROPIC_KEY),
             ("openrouter", KEYCHAIN_ACCOUNT_OPENROUTER_KEY),
             ("openclaw", KEYCHAIN_ACCOUNT_GATEWAY_TOKEN),
             ("venice", KEYCHAIN_ACCOUNT_VENICE_KEY),
+            ("hashference", KEYCHAIN_ACCOUNT_HASHFERENCE_KEY),
         ];
 
         /// A read error reports `credential_read_failed = true`, keeps `Err`, and keeps
@@ -1133,7 +1145,7 @@ mod tests {
             let conn = make_test_conn();
             crate::database::set_ai_setting(&conn, "endpoint", "http://100.64.1.2:18789").unwrap();
             let snapshot = RuntimeSettingsSnapshot::capture(&conn);
-            for rt in ["anthropic", "openrouter", "openclaw", "venice", "ollama"] {
+            for rt in ["anthropic", "openrouter", "openclaw", "venice", "hashference", "ollama"] {
                 let (result, failed) = build_provider_for_runtime_type_from_snapshot_with_status(&snapshot, rt, None);
                 assert!(result.is_err(), "{}: nothing configured must not build", rt);
                 assert!(!failed, "{}: a genuine absence must not set credential_read_failed", rt);
@@ -1151,6 +1163,30 @@ mod tests {
             let (result, failed) = build_provider_for_runtime_type_from_snapshot_with_status(&snapshot, "openrouter", None);
             assert!(matches!(result, Ok(AiProvider::OpenRouter { .. })), "a readable key must build");
             assert!(!failed);
+        }
+
+        /// A saved Hashference key builds `AiProvider::Hashference` with that key;
+        /// no key gives the Settings pointer message.
+        #[test]
+        #[serial(keychain_override)]
+        fn hashference_builds_from_its_own_slot() {
+            let _kc = KeychainGuard::set();
+            let conn = make_test_conn();
+            let snapshot = RuntimeSettingsSnapshot::capture(&conn);
+            let missing = build_provider_for_runtime_type_from_snapshot(&snapshot, "hashference", None);
+            assert_eq!(
+                missing.err().as_deref(),
+                Some("No Hashference API key configured. Set it up in Settings → AI.")
+            );
+
+            crate::ai::credential_migration::write_hashference_key(&conn, "HF-740-present").unwrap();
+            let snapshot = RuntimeSettingsSnapshot::capture(&conn);
+            let (result, failed) = build_provider_for_runtime_type_from_snapshot_with_status(&snapshot, "hashference", None);
+            assert!(!failed);
+            match result {
+                Ok(AiProvider::Hashference { api_key }) => assert_eq!(api_key, "HF-740-present"),
+                other => panic!("expected Hashference provider, got {:?}", other),
+            }
         }
     }
 }

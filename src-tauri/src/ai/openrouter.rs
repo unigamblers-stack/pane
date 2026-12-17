@@ -33,6 +33,16 @@ pub(crate) fn venice_api_base() -> String {
     )
 }
 
+/// Hashference API base. Fixed, not user-configurable, same shape as
+/// `venice_api_base()`: honors `PANE_TEST_HASHFERENCE_BASE_URL` in debug/test
+/// builds only, always the literal default in a release build.
+pub(crate) fn hashference_api_base() -> String {
+    super::provider::resolve_test_base_url(
+        "PANE_TEST_HASHFERENCE_BASE_URL",
+        "https://hashference.com/v1",
+    )
+}
+
 /// #2455 / ADR-0065 D1 — Routing discriminant for the OpenAI-shaped request path.
 ///
 /// Prior to this refactor, every predicate on this path (TLS client selection,
@@ -67,10 +77,37 @@ pub enum RequestOrigin {
     /// any of its 111 models; omitting is the fail-safe default), and
     /// `venice_parameters` injected into the request body (D2).
     Venice,
+    /// Hashference direct runtime (hashference.com). Treated like Venice on
+    /// this path: plain always-validating TLS client, real model name on the
+    /// wire, temperature always omitted (its /models returns no
+    /// `supported_parameters`), no Anthropic `cache_control` markers (many of
+    /// its models are served by Venice, which rejects them), and HTTP 429
+    /// retried with backoff. It never receives `venice_parameters` or the
+    /// OpenRouter attribution headers.
+    Hashference,
     /// Everything else on this request path today (bare OpenRouter). Plain
     /// TLS client, real model name on the wire, temperature gated by the
     /// existing ModelRegistry capability check.
     Other,
+}
+
+impl RequestOrigin {
+    /// Venice and Hashference: direct key-based runtimes that are not
+    /// OpenRouter. Both omit temperature, skip Anthropic `cache_control`
+    /// markers, and retry HTTP 429 with backoff.
+    pub(crate) fn is_direct_non_openrouter(self) -> bool {
+        matches!(self, RequestOrigin::Venice | RequestOrigin::Hashference)
+    }
+
+    /// The provider name used in user-facing error copy on this path.
+    pub(crate) fn provider_label(self) -> &'static str {
+        match self {
+            RequestOrigin::Venice => "Venice",
+            RequestOrigin::Hashference => "Hashference",
+            RequestOrigin::OpenClaw => "OpenClaw",
+            RequestOrigin::Other => "OpenRouter",
+        }
+    }
 }
 
 /// #1030: the opening of rule 24 (the date and the local time), which
@@ -165,7 +202,7 @@ pub(crate) fn log_cache_prefix(tools: Option<&Value>, system: &Value) {
 /// per #3053 PR 1's precedent (removing exactly this kind of duplication),
 /// a single call site here beats two parallel origin checks drifting apart.
 pub(crate) fn apply_anthropic_cache_control(messages: &mut [Value], origin: RequestOrigin) {
-    if origin == RequestOrigin::Venice {
+    if origin.is_direct_non_openrouter() {
         return;
     }
 
@@ -245,6 +282,16 @@ async fn select_openrouter_client(
                 .timeout(std::time::Duration::from_secs(300))
                 .build()
                 .map_err(|e| format!("Failed to build Venice HTTP client: {}", e))
+        }
+        RequestOrigin::Hashference => {
+            // Same posture as Venice: never the gateway client, normal
+            // system-root TLS against hashference.com.
+            eprintln!("[HASHFERENCE] Building plain TLS client for Hashference API");
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(30))
+                .timeout(std::time::Duration::from_secs(300))
+                .build()
+                .map_err(|e| format!("Failed to build Hashference HTTP client: {}", e))
         }
         RequestOrigin::Other => {
             reqwest::Client::builder()
@@ -625,7 +672,8 @@ impl OpenRouterProvider {
             body["model"] = json!(oc_wire_model(self.oc_agent_ref.as_deref()));
         }
         let is_venice_path = self.origin == RequestOrigin::Venice;
-        if !is_venice_path && should_send_temperature_in_body(
+        let is_direct_path = self.origin.is_direct_non_openrouter();
+        if !is_direct_path && should_send_temperature_in_body(
             is_oc_path,
             request.temperature,
             self.model_registry.as_ref(),
@@ -661,7 +709,7 @@ impl OpenRouterProvider {
         );
 
         // D7: Venice 429 retry state — up to 3 attempts on Venice, once elsewhere.
-        let max_venice_attempts: u32 = if is_venice_path { 3 } else { 1 };
+        let max_venice_attempts: u32 = if is_direct_path { 3 } else { 1 };
         let mut venice_429_attempts = 0u32;
         let mut venice_backoff_secs: u64 = 1;
 
@@ -702,24 +750,25 @@ impl OpenRouterProvider {
             }
 
             // D7: Venice 429 rate-limit retry with header-driven or exponential backoff.
-            if is_venice_path && status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            if is_direct_path && status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 venice_429_attempts += 1;
                 if venice_429_attempts < max_venice_attempts {
                     let wait = extract_venice_retry_after(res.headers())
                         .map(|s| s.min(30))
                         .unwrap_or(venice_backoff_secs);
                     eprintln!(
-                        "[VENICE] Rate limited (attempt {}/{}), waiting {}s before retry",
+                        "[{}] Rate limited (attempt {}/{}), waiting {}s before retry",
+                        self.origin.provider_label().to_uppercase(),
                         venice_429_attempts, max_venice_attempts, wait
                     );
                     tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
                     venice_backoff_secs = (venice_backoff_secs * 2).min(4);
                     continue 'send_loop;
                 }
-                return Err(
-                    "Venice rate limit reached for this model. Wait a moment and try again."
-                        .to_string(),
-                );
+                return Err(format!(
+                    "{} rate limit reached for this model. Wait a moment and try again.",
+                    self.origin.provider_label()
+                ));
             }
 
             let response_body: Value = res
@@ -738,8 +787,11 @@ impl OpenRouterProvider {
         if !status.is_success() {
             // Hard-fail: billing / payment required (§4.3.2). Provider-aware message.
             if status == reqwest::StatusCode::PAYMENT_REQUIRED {
-                let msg = if is_venice_path {
-                    "Venice reports no available credits. Add credits in your Venice account and try again.".to_string()
+                let msg = if is_direct_path {
+                    format!(
+                        "{0} reports no available credits. Add credits in your {0} account and try again.",
+                        self.origin.provider_label()
+                    )
                 } else {
                     "OpenRouter reports no available credits. If you just added some, it can take up to 30 seconds to reflect — try again shortly.".to_string()
                 };
@@ -1039,7 +1091,7 @@ async fn stream_openrouter_inner<R: tauri::Runtime>(
     // ADR-0065 D5: Venice always omits temperature (no `supported_parameters` in /models).
     // OR-direct with 0.0: send only if ModelRegistry.supports_temperature() == Some(true).
     // Cold registry (model not yet fetched) → omit (fail-safe).
-    if origin != RequestOrigin::OpenClaw && origin != RequestOrigin::Venice && temperature == 0.0 {
+    if origin != RequestOrigin::OpenClaw && !origin.is_direct_non_openrouter() && temperature == 0.0 {
         let registry = app.state::<crate::ai::provider::ModelRegistry>();
         let send_temp = registry.supports_temperature("openrouter", model)
             .unwrap_or(false); // cold → omit
@@ -1114,7 +1166,7 @@ async fn stream_openrouter_inner<R: tauri::Runtime>(
         .unwrap_or_else(openrouter_api_base);
 
     // D7: Venice 429 retry state — up to 3 attempts on Venice, once elsewhere.
-    let max_venice_attempts: u32 = if origin == RequestOrigin::Venice { 3 } else { 1 };
+    let max_venice_attempts: u32 = if origin.is_direct_non_openrouter() { 3 } else { 1 };
     let mut venice_429_attempts = 0u32;
     let mut venice_backoff_secs: u64 = 1;
 
@@ -1159,14 +1211,15 @@ async fn stream_openrouter_inner<R: tauri::Runtime>(
 
         if !status.is_success() {
             // D7: Venice 429 rate-limit retry with header-driven or exponential backoff.
-            if origin == RequestOrigin::Venice && status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            if origin.is_direct_non_openrouter() && status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 venice_429_attempts += 1;
                 if venice_429_attempts < max_venice_attempts {
                     let wait = extract_venice_retry_after(res.headers())
                         .map(|s| s.min(30))
                         .unwrap_or(venice_backoff_secs);
                     eprintln!(
-                        "[VENICE] Stream rate limited (attempt {}/{}), waiting {}s before retry",
+                        "[{}] Stream rate limited (attempt {}/{}), waiting {}s before retry",
+                        origin.provider_label().to_uppercase(),
                         venice_429_attempts, max_venice_attempts, wait
                     );
                     tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
@@ -1174,8 +1227,10 @@ async fn stream_openrouter_inner<R: tauri::Runtime>(
                     continue 'send_loop;
                 }
                 return Err((
-                    "Venice rate limit reached for this model. Wait a moment and try again."
-                        .to_string(),
+                    format!(
+                        "{} rate limit reached for this model. Wait a moment and try again.",
+                        origin.provider_label()
+                    ),
                     String::new(),
                 ));
             }
@@ -1197,8 +1252,11 @@ async fn stream_openrouter_inner<R: tauri::Runtime>(
 
             // Hard-fail: billing / payment required (§4.3.2). Provider-aware message.
             if status == reqwest::StatusCode::PAYMENT_REQUIRED {
-                let billing_msg = if origin == RequestOrigin::Venice {
-                    "Venice reports no available credits. Add credits in your Venice account and try again.".to_string()
+                let billing_msg = if origin.is_direct_non_openrouter() {
+                    format!(
+                        "{0} reports no available credits. Add credits in your {0} account and try again.",
+                        origin.provider_label()
+                    )
                 } else {
                     "OpenRouter reports no available credits. If you just added some, it can take up to 30 seconds to reflect — try again shortly.".to_string()
                 };
@@ -2450,6 +2508,123 @@ mod venice_tests {
         // code path exists by calling it and confirming Ok is returned.
         let result = select_openrouter_client(RequestOrigin::Venice, None).await;
         assert!(result.is_ok(), "Venice client build must succeed: {:?}", result);
+    }
+
+    /// Hashference builds the same plain always-validating client as Venice,
+    /// with no gateway DB handle involved.
+    #[tokio::test]
+    async fn test_select_openrouter_client_hashference_builds_plain_client() {
+        let result = select_openrouter_client(RequestOrigin::Hashference, None).await;
+        assert!(result.is_ok(), "Hashference client build must succeed: {:?}", result);
+    }
+
+    /// Hashference shares Venice's direct-provider behaviours (no temperature,
+    /// no cache_control, 429 backoff) and gets its own label in user messages;
+    /// OpenRouter and OpenClaw do not.
+    #[test]
+    fn test_request_origin_hashference_helpers() {
+        assert!(RequestOrigin::Hashference.is_direct_non_openrouter());
+        assert!(RequestOrigin::Venice.is_direct_non_openrouter());
+        assert!(!RequestOrigin::Other.is_direct_non_openrouter());
+        assert!(!RequestOrigin::OpenClaw.is_direct_non_openrouter());
+        assert_eq!(RequestOrigin::Hashference.provider_label(), "Hashference");
+        assert_eq!(RequestOrigin::Venice.provider_label(), "Venice");
+        assert_eq!(RequestOrigin::Other.provider_label(), "OpenRouter");
+        assert_ne!(RequestOrigin::Hashference, RequestOrigin::Venice);
+    }
+
+    /// Hashference production body: no temperature, no cache_control, no
+    /// venice_parameters, and the model id passed through unchanged. Uses an
+    /// `anthropic/...` model with a system message, the shape that DOES get
+    /// cache_control on the bare OpenRouter path, so the assertion is not vacuous.
+    #[tokio::test]
+    async fn test_hashference_production_body_shape() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/chat/completions")
+            .match_request(|request| {
+                let raw = request.utf8_lossy_body().unwrap_or_default();
+                let Ok(body) = serde_json::from_str::<serde_json::Value>(&raw) else { return false };
+                !raw.contains("\"temperature\"")
+                    && !raw.contains("cache_control")
+                    && !raw.contains("venice_parameters")
+                    && body["model"].as_str() == Some("anthropic/claude-sonnet-4.5") // CI-ALLOW: hardcoded-model
+            })
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#)
+            .create_async()
+            .await;
+
+        let msg = |role: &str, content: &str| crate::ai::provider::ChatMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_calls: None,
+            tool_call_id: None,
+            content_blocks: None,
+            attachment_ids: None,
+            id: None,
+        };
+        let provider = OpenRouterProvider::with_base_url(
+            "sk-test".to_string(),
+            server.url(),
+            RequestOrigin::Hashference,
+        );
+        let result = provider
+            .chat_with_tools(
+                crate::ai::provider::ChatRequest {
+                    messages: vec![msg("system", "you are a helpful assistant"), msg("user", "hello")],
+                    model: "anthropic/claude-sonnet-4.5".to_string(), // CI-ALLOW: hardcoded-model
+                    max_tokens: 1024,
+                    temperature: 0.7, // CI-ALLOW: hardcoded-sampling
+                },
+                None,
+                None,
+            )
+            .await;
+        assert!(result.is_ok(), "Hashference dispatch must succeed: {:?}", result.err());
+        mock.assert_async().await;
+    }
+
+    /// Hashference 402 names Hashference, not OpenRouter or Venice.
+    #[tokio::test]
+    async fn test_hashference_402_message_names_hashference() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("POST", "/chat/completions")
+            .with_status(402)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"error":{"message":"insufficient credits"}}"#)
+            .create_async()
+            .await;
+        let provider = OpenRouterProvider::with_base_url(
+            "sk-test".to_string(),
+            server.url(),
+            RequestOrigin::Hashference,
+        );
+        let result = provider
+            .chat_with_tools(
+                crate::ai::provider::ChatRequest {
+                    messages: vec![crate::ai::provider::ChatMessage {
+                        role: "user".to_string(),
+                        content: "hello".to_string(),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        content_blocks: None,
+                        attachment_ids: None,
+                        id: None,
+                    }],
+                    model: "some-model".to_string(), // CI-ALLOW: hardcoded-model
+                    max_tokens: 16,
+                    temperature: 0.0, // CI-ALLOW: hardcoded-sampling
+                },
+                None,
+                None,
+            )
+            .await;
+        let err = result.err().expect("402 must be an error");
+        assert!(err.contains("Hashference"), "402 error must name Hashference: {}", err);
+        assert!(!err.contains("Venice"), "402 error must not name Venice: {}", err);
     }
 
     /// ADR-0065 D1: Venice MUST NOT use the openclaw gateway client.

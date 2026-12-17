@@ -2671,7 +2671,7 @@ export interface RuntimeRosterAgent {
 }
 
 export interface RuntimeConnectionInfo {
-  runtime_type: 'openclaw' | 'openrouter' | 'anthropic' | 'ollama' | 'venice';
+  runtime_type: 'openclaw' | 'openrouter' | 'anthropic' | 'ollama' | 'venice' | 'hashference';
   connected: boolean;
   masked_credential: string | null;
   endpoint: string | null;

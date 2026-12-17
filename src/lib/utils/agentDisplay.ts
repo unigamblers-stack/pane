@@ -26,6 +26,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   anthropic: 'Anthropic',
   ollama: 'Ollama',
   venice: 'Venice',
+  hashference: 'Hashference',
 };
 
 /**
@@ -50,7 +51,7 @@ export function agentProviderLabel(agent: Pick<Agent, 'runtime_ref' | 'runtime_t
 
 /**
  * The agent's own effective runtime_type key (not a display label) — e.g.
- * 'openclaw' | 'openrouter' | 'anthropic' | 'venice' | 'ollama' | 'none' for an
+ * 'openclaw' | 'openrouter' | 'anthropic' | 'venice' | 'hashference' | 'ollama' | 'none' for an
  * unpinned legacy agent. Used by surfaces (like ReadOnlySessionNotice) that
  * need the raw key to look up their own label/state, not a pre-formatted
  * string. Mirrors `agentProviderLabel`'s identity resolution rules exactly.
@@ -132,7 +133,7 @@ export function filterOutWorkshopSessions<T extends Pick<Session, 'project_id'>>
 /**
  * #3074 gate — whether an agent's model is safe to expose as user-editable.
  *
- * Editable only for `runtime_type` in {'anthropic', 'openrouter', 'venice', 'ollama'}.
+ * Editable only for `runtime_type` in {'anthropic', 'openrouter', 'venice', 'hashference', 'ollama'}.
  * Everything else (including every runtime_type string not in that list, should one
  * ever be added without updating this gate) is NOT editable — this is an explicit
  * allow-list, not a deny-list, so a new runtime lands excluded-by-default until someone
@@ -161,6 +162,7 @@ export function isAgentModelEditable(agent: Pick<Agent, 'runtime_type'>): boolea
     agent.runtime_type === 'anthropic' ||
     agent.runtime_type === 'openrouter' ||
     agent.runtime_type === 'venice' ||
+    agent.runtime_type === 'hashference' ||
     agent.runtime_type === 'ollama'
   );
 }

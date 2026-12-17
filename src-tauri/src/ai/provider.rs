@@ -82,6 +82,10 @@ pub enum AiProvider {
     /// default off), resolved at dispatch-config time in
     /// `build_provider_for_runtime_type_from_snapshot`.
     Venice { api_key: String, include_system_prompt: bool },
+    /// Hashference (hashference.com): its own variant, never a URL-override of
+    /// OpenRouter. Dispatches through the OpenAI-shaped functions in
+    /// `openrouter.rs` with `RequestOrigin::Hashference`.
+    Hashference { api_key: String },
     None,
 }
 
@@ -122,6 +126,10 @@ impl std::fmt::Debug for AiProvider {
                 .debug_struct("Venice")
                 .field("api_key", &"redacted")
                 .field("include_system_prompt", include_system_prompt)
+                .finish(),
+            AiProvider::Hashference { api_key: _ } => f
+                .debug_struct("Hashference")
+                .field("api_key", &"redacted")
                 .finish(),
             AiProvider::None => f.write_str("None"),
         }
@@ -541,6 +549,17 @@ pub(crate) async fn get_internal_provider(db: &DbState) -> Result<AiProvider, St
             }
         }
 
+        // Hashference is keychain-only too, from its own dedicated slot.
+        if provider_name == "hashference" {
+            if let Some(api_key) = crate::ai::credential_migration::read_hashference_key(&conn) {
+                return Ok(AiProvider::Hashference { api_key });
+            } else {
+                return Err(
+                    "Internal provider hashference requires an API key".to_string(),
+                );
+            }
+        }
+
         // OpenRouter and Anthropic: C50 (#3171 PR 1) — read the key from
         // Provider Connections' own per-provider keychain slot
         // (`read_provider_key`), NOT the retired `ai_internal_key` shared slot
@@ -643,6 +662,13 @@ pub(crate) async fn get_internal_provider(db: &DbState) -> Result<AiProvider, St
                 api_key: primary_key,
                 include_system_prompt: false,
             }
+        }
+        "hashference" => {
+            // A Hashference-default install with internal_provider unset must
+            // resolve here too, or background work (extraction, routing) fails.
+            let primary_key = crate::ai::credential_migration::read_hashference_key(&conn)
+                .ok_or("No Hashference API key configured")?;
+            AiProvider::Hashference { api_key: primary_key }
         }
         _ => {
             return Err(format!(
@@ -751,6 +777,18 @@ pub(crate) async fn call_llm(
                     provider_impl.chat_with_tools(request, None, db).await?;
                 Ok(response.response.text)
             }
+            AiProvider::Hashference { api_key } => {
+                // Hashference uses the OpenAI-shaped client with its fixed base
+                // URL and RequestOrigin::Hashference (no venice_parameters).
+                let provider_impl = super::openrouter::OpenRouterProvider::with_base_url(
+                    api_key.clone(),
+                    super::openrouter::hashference_api_base(),
+                    super::openrouter::RequestOrigin::Hashference,
+                );
+                let response: super::openrouter::OpenRouterResponse =
+                    provider_impl.chat_with_tools(request, None, db).await?;
+                Ok(response.response.text)
+            }
             AiProvider::None => Err("AI provider not configured".to_string()),
         }
     };
@@ -801,6 +839,9 @@ pub(crate) async fn call_llm_from_config(
             // ADR-0065 D2: background synthesis/consolidation context — no user-facing
             // Venice system prompt needed.
             include_system_prompt: false,
+        },
+        "hashference" => AiProvider::Hashference {
+            api_key: api_key.to_string(),
         },
         _ => return Err(format!("Unsupported provider: {}", provider_name)),
     };

@@ -23,7 +23,7 @@ pub struct Agent {
     pub config_json: String,
     pub owner_id: Option<String>,
     pub runtime_ref: Option<String>,  // §10.1 ADR-0059 D1 / ADR-0063 D1: the agent's identity within its runtime's own registry
-    pub runtime_type: Option<String>, // ADR-0063 D1: 'openclaw' | 'openrouter' | 'anthropic' | 'ollama' | 'venice'; NULL only as migration legacy (D4.3)
+    pub runtime_type: Option<String>, // ADR-0063 D1: 'openclaw' | 'openrouter' | 'anthropic' | 'ollama' | 'venice' | 'hashference'; NULL only as migration legacy (D4.3)
     pub source: String,
     pub created_at: String,
     pub updated_at: String,
@@ -62,7 +62,7 @@ pub struct CreateAgentRequest {
     /// field existed: falls back to `resolve_runtime_type_for_new_local_agent`'s
     /// keychain-presence inference. Every existing caller that doesn't yet pass this
     /// field keeps its current (inferred) behavior — see PR #2629 description for the
-    /// full caller audit. Valid values: "openclaw" | "openrouter" | "anthropic" | "ollama" | "venice"
+    /// full caller audit. Valid values: "openclaw" | "openrouter" | "anthropic" | "ollama" | "venice" | "hashference"
     /// (same set `build_provider_for_runtime_type` accepts); anything else is rejected.
     /// Ignored entirely on the UPDATE branch — runtime_type remains immutable after
     /// creation (ADR-0063 D1), same as today.
@@ -490,7 +490,7 @@ fn resolve_runtime_type_for_upsert(
 ) -> Result<String, String> {
     match explicit_runtime_type {
         Some(value) => {
-            if !matches!(value.as_str(), "openclaw" | "openrouter" | "anthropic" | "ollama" | "venice") {
+            if !matches!(value.as_str(), "openclaw" | "openrouter" | "anthropic" | "ollama" | "venice" | "hashference") {
                 return Err(format!("Invalid runtime_type: '{}'", value));
             }
             eprintln!("[UPSERT_AGENT] Using caller-supplied runtime_type: {}", value);
@@ -698,7 +698,7 @@ pub fn upsert_agent(request: CreateAgentRequest, db: State<DbState>) -> Result<A
 /// `set_default_agent_impl` / `check_name_collision_impl`) so this validation is directly
 /// unit-testable against an in-memory `Connection`, without needing a `tauri::State`.
 pub fn set_legacy_runtime_type_impl(conn: &Connection, agent_id: &str, new_runtime_type: &str) -> Result<(), String> {
-    if !matches!(new_runtime_type, "openclaw" | "openrouter" | "anthropic" | "ollama" | "venice") {
+    if !matches!(new_runtime_type, "openclaw" | "openrouter" | "anthropic" | "ollama" | "venice" | "hashference") {
         return Err(format!("Invalid runtime_type: '{}'", new_runtime_type));
     }
     let current: Option<String> = conn.query_row(
@@ -943,7 +943,7 @@ fn create_local_agent_impl(
     // internally (that resolution — resolve_runtime_type_for_new_local_agent — is kept
     // available as a temporary seam for AgentCreateOverlay until 6b's real picker lands).
     // Still validate it here: never trust a network-origin string straight into an INSERT.
-    if !matches!(request.runtime_type.as_str(), "openclaw" | "openrouter" | "anthropic" | "ollama" | "venice") {
+    if !matches!(request.runtime_type.as_str(), "openclaw" | "openrouter" | "anthropic" | "ollama" | "venice" | "hashference") {
         return Err(format!("Invalid runtime_type: '{}'", request.runtime_type));
     }
 

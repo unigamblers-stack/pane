@@ -183,18 +183,18 @@ describe('A — modal shell', () => {
 // ---------------------------------------------------------------------------
 
 describe('M — Step 1 unconfigured-only filter', () => {
-  it('with no connections, all 5 providers render (unfiltered baseline)', () => {
+  it('with no connections, all 6 providers render (unfiltered baseline)', () => {
     const { container } = render(NewProviderModal, { props: { onClose: vi.fn(), connections: [] } });
     const rows = container.querySelectorAll('[role="radio"]');
-    expect(rows.length).toBe(5);
+    expect(rows.length).toBe(6);
   });
 
-  it('a connected anthropic entry hides the Anthropic row but keeps the other 4', () => {
+  it('a connected anthropic entry hides the Anthropic row but keeps the other 5', () => {
     const { container } = render(NewProviderModal, {
       props: { onClose: vi.fn(), connections: [makeAnthropicInfo()] },
     });
     const rows = Array.from(container.querySelectorAll('[role="radio"]'));
-    expect(rows.length).toBe(4);
+    expect(rows.length).toBe(5);
     expect(rows.some((r) => r.textContent?.includes('Anthropic'))).toBe(false);
     expect(rows.some((r) => r.textContent?.includes('OpenRouter'))).toBe(true);
     expect(rows.some((r) => r.textContent?.includes('Ollama'))).toBe(true);
@@ -206,7 +206,7 @@ describe('M — Step 1 unconfigured-only filter', () => {
       props: { onClose: vi.fn(), connections: [makeAnthropicInfo({ connected: false, configured_this_install: false })] },
     });
     const rows = container.querySelectorAll('[role="radio"]');
-    expect(rows.length).toBe(5);
+    expect(rows.length).toBe(6);
   });
 
   it('F1 regression: connected:true but configured_this_install:false does NOT hide the row (the exact Ollama-grandfathered-endpoint bug)', () => {
@@ -214,7 +214,7 @@ describe('M — Step 1 unconfigured-only filter', () => {
       props: { onClose: vi.fn(), connections: [makeAnthropicInfo({ connected: true, configured_this_install: false })] },
     });
     const rows = container.querySelectorAll('[role="radio"]');
-    expect(rows.length).toBe(5);
+    expect(rows.length).toBe(6);
     expect(Array.from(rows).some((r) => r.textContent?.includes('Anthropic'))).toBe(true);
   });
 
@@ -223,7 +223,7 @@ describe('M — Step 1 unconfigured-only filter', () => {
       props: { onClose: vi.fn(), ocConnectionInfo: makeOcInfo() },
     });
     const rows = Array.from(container.querySelectorAll('[role="radio"]'));
-    expect(rows.length).toBe(4);
+    expect(rows.length).toBe(5);
     expect(rows.some((r) => r.textContent?.includes('OpenClaw'))).toBe(false);
   });
 
@@ -232,7 +232,7 @@ describe('M — Step 1 unconfigured-only filter', () => {
       props: { onClose: vi.fn(), ocConnectionInfo: makeOcInfo({ connected: false }) },
     });
     const rows = Array.from(container.querySelectorAll('[role="radio"]'));
-    expect(rows.length).toBe(5);
+    expect(rows.length).toBe(6);
     expect(rows.some((r) => r.textContent?.includes('OpenClaw'))).toBe(true);
   });
 
@@ -248,7 +248,7 @@ describe('M — Step 1 unconfigured-only filter', () => {
       },
     });
     const rows = Array.from(container.querySelectorAll('[role="radio"]'));
-    expect(rows.length).toBe(2);
+    expect(rows.length).toBe(3);
     expect(rows[0].textContent).toContain('Ollama');
   });
 
@@ -261,6 +261,7 @@ describe('M — Step 1 unconfigured-only filter', () => {
           { runtime_type: 'openrouter', connected: true, configured_this_install: true, masked_credential: 'sk-or-...zzzz', endpoint: null, error: null, agents: [] },
           { runtime_type: 'ollama', connected: true, configured_this_install: true, masked_credential: null, endpoint: 'http://localhost:11434', error: null, agents: [] },
           { runtime_type: 'venice', connected: true, configured_this_install: true, masked_credential: 'vn-...xxxx', endpoint: null, error: null, agents: [] },
+          { runtime_type: 'hashference', connected: true, configured_this_install: true, masked_credential: 'hf-...xxxx', endpoint: null, error: null, agents: [] },
         ],
         ocConnectionInfo: makeOcInfo(),
       },
@@ -272,13 +273,13 @@ describe('M — Step 1 unconfigured-only filter', () => {
     expect(continueBtn.disabled).toBe(true);
   });
 
-  it('omitting both `connections` and `ocConnectionInfo` (existing call sites) still shows all 5 rows', () => {
+  it('omitting both `connections` and `ocConnectionInfo` (existing call sites) still shows all 6 rows', () => {
     const { container } = render(NewProviderModal, { props: { onClose: vi.fn() } });
-    expect(container.querySelectorAll('[role="radio"]').length).toBe(5);
+    expect(container.querySelectorAll('[role="radio"]').length).toBe(6);
   });
 });
 
-describe('B — Step 1 shows all five provider options with correct taglines', () => {
+describe('B — Step 1 shows all six provider options with correct taglines', () => {
   it('renders the eyebrow, title, and subtitle verbatim', () => {
     const { container } = render(NewProviderModal, { props: { onClose: vi.fn() } });
     expect(container.textContent).toContain('New provider · step 1 of 2');
@@ -288,10 +289,16 @@ describe('B — Step 1 shows all five provider options with correct taglines', (
     );
   });
 
-  it('renders exactly 5 radio pick rows', () => {
+  it('renders exactly 6 radio pick rows', () => {
     const { container } = render(NewProviderModal, { props: { onClose: vi.fn() } });
     const rows = container.querySelectorAll('[role="radio"]');
-    expect(rows.length).toBe(5);
+    expect(rows.length).toBe(6);
+  });
+
+  it('renders Hashference with its tagline', () => {
+    const { container } = render(NewProviderModal, { props: { onClose: vi.fn() } });
+    expect(container.textContent).toContain('Hashference');
+    expect(container.textContent).toContain('API key. Your Hashference models. Get a key at hashference.com');
   });
 
   it('renders Anthropic with its exact tagline', () => {
@@ -487,6 +494,55 @@ describe('G — Step 2 API providers', () => {
     expect(screen.queryByLabelText('Base URL')).toBeNull();
   });
 
+  it('Hashference: API key field, no Base URL field', async () => {
+    const { container } = render(NewProviderModal, { props: { onClose: vi.fn() } });
+    await goToStep2(container, 'Hashference');
+
+    expect(container.textContent).toContain('Connect Hashference');
+    expect(screen.getByLabelText('API Key')).not.toBeNull();
+    expect(screen.queryByLabelText('Base URL')).toBeNull();
+  });
+
+  it('Test calls validate_hashference_key for Hashference with the entered key', async () => {
+    const { container } = render(NewProviderModal, { props: { onClose: vi.fn() } });
+    await goToStep2(container, 'Hashference');
+
+    const keyInput = screen.getByLabelText('API Key') as HTMLInputElement;
+    await fireEvent.input(keyInput, { target: { value: 'hf-test-key' } });
+    await tick();
+
+    await fireEvent.click(screen.getByText('Test'));
+    await tick();
+    await tick();
+
+    expect(invokeMock).toHaveBeenCalledWith('validate_hashference_key', { apiKey: 'hf-test-key' });
+  });
+
+  it('Add connection validates then saves a Hashference key through ai_configure_and_save', async () => {
+    const onConnectionSaved = vi.fn();
+    const { container } = render(NewProviderModal, { props: { onClose: vi.fn(), onConnectionSaved } });
+    await goToStep2(container, 'Hashference');
+
+    const keyInput = screen.getByLabelText('API Key') as HTMLInputElement;
+    await fireEvent.input(keyInput, { target: { value: 'hf-test-key' } });
+    await tick();
+
+    await fireEvent.click(screen.getByText('Add connection'));
+    await tick();
+    await tick();
+    await tick();
+
+    expect(invokeMock).toHaveBeenCalledWith('validate_hashference_key', { apiKey: 'hf-test-key' });
+    expect(invokeMock).toHaveBeenCalledWith('ai_configure_and_save', {
+      provider: 'hashference',
+      apiKey: 'hf-test-key',
+      model: null,
+      endpoint: null,
+      simpleTierModel: null,
+    });
+    expect(onConnectionSaved).toHaveBeenCalled();
+  });
+
   it('Back returns to Step 1 with the selection still visible as unselected-fresh choose list', async () => {
     const { container } = render(NewProviderModal, { props: { onClose: vi.fn() } });
     await goToStep2(container, 'OpenRouter');
@@ -496,7 +552,7 @@ describe('G — Step 2 API providers', () => {
     await tick();
 
     expect(container.textContent).toContain('Which provider are you connecting?');
-    expect(container.querySelectorAll('[role="radio"]').length).toBe(5);
+    expect(container.querySelectorAll('[role="radio"]').length).toBe(6);
   });
 
   it('Test calls validate_anthropic_key for Anthropic with the entered key', async () => {

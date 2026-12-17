@@ -35,6 +35,7 @@
     openrouter: 'OpenRouter',
     anthropic: 'Anthropic',
     venice: 'Venice',
+    hashference: 'Hashference',
     ollama: 'Ollama',
   };
 
@@ -55,7 +56,7 @@
   // unselectable) even though they are `is_active = 1` in the DB, because this
   // list controls which runtime groups render at all. Placed after 'anthropic',
   // before 'ollama' — matches the New Session picker's provider ordering.
-  const groupOrder = ['openclaw', 'openrouter', 'anthropic', 'venice', 'ollama'];
+  const groupOrder = ['openclaw', 'openrouter', 'anthropic', 'venice', 'hashference', 'ollama'];
   const eligibleAgents = $derived(agents.filter((a) => a.role !== 'sub' || a.runtime_ref == null));
   const groups = $derived(
     groupOrder

@@ -1177,8 +1177,9 @@ pub fn home_only_tool_names() -> &'static std::collections::HashSet<String> {
 /// receives web tools only when its `runtime_type` is added here explicitly.
 /// Forward pointer: the general per-runtime capability question is #2734; this
 /// allowlist is its first concrete instance for web tools specifically.
-// ADR-0065 D6: Venice is in the web-tool allowlist.
-const WEB_TOOL_RUNTIME_ALLOWLIST: [&str; 4] = ["anthropic", "openrouter", "ollama", "venice"];
+// ADR-0065 D6: Venice is in the web-tool allowlist. Hashference joins it on
+// the same terms (OpenAI-shaped tools, verified live with tool_calls).
+const WEB_TOOL_RUNTIME_ALLOWLIST: [&str; 5] = ["anthropic", "openrouter", "ollama", "venice", "hashference"];
 
 /// §36.5.1 — the consent-gated set withheld from a proactive turn
 /// (`TurnOrigin::Job`: scheduled, heartbeat, spawn, continuation — any turn
@@ -1543,7 +1544,7 @@ const TOOLS_SECTION_INTRO: &str = "\n\n## Available Tools\n\nTools are called au
 /// the tools. Same shape as `WEB_TOOL_RUNTIME_ALLOWLIST`. `openclaw` joined it
 /// in piece 3a. Ollama is not in it yet: it stays on the full section until its
 /// own live checks pass (piece 3b).
-pub const NATIVE_TOOLS_ONLY_PROMPT_RUNTIMES: [&str; 4] = ["anthropic", "openrouter", "venice", "openclaw"];
+pub const NATIVE_TOOLS_ONLY_PROMPT_RUNTIMES: [&str; 5] = ["anthropic", "openrouter", "venice", "openclaw", "hashference"];
 
 /// #1030 piece 2: the tools part of the system message for one dispatch.
 ///
@@ -1829,6 +1830,13 @@ mod runtime_gating_tests {
     #[test]
     fn test_get_pane_tools_for_runtime_venice_includes_web_tools() {
         let tools = get_pane_tools_for_runtime("venice", false, true, false);
+        assert!(tools.iter().any(|t| t.name == "web_fetch"));
+        assert!(tools.iter().any(|t| t.name == "web_search"));
+    }
+
+    #[test]
+    fn test_get_pane_tools_for_runtime_hashference_includes_web_tools() {
+        let tools = get_pane_tools_for_runtime("hashference", false, true, false);
         assert!(tools.iter().any(|t| t.name == "web_fetch"));
         assert!(tools.iter().any(|t| t.name == "web_search"));
     }
@@ -24944,7 +24952,7 @@ mod tests_1030_drop_tools_section {
 
     #[test]
     fn allowlist_is_exactly_the_three_api_runtimes_and_openclaw() {
-        assert_eq!(NATIVE_TOOLS_ONLY_PROMPT_RUNTIMES.as_slice(), ["anthropic", "openrouter", "venice", "openclaw"].as_slice());
+        assert_eq!(NATIVE_TOOLS_ONLY_PROMPT_RUNTIMES.as_slice(), ["anthropic", "openrouter", "venice", "openclaw", "hashference"].as_slice());
         for r in NOT_YET_ALLOWLISTED {
             assert!(!NATIVE_TOOLS_ONLY_PROMPT_RUNTIMES.contains(&r), "{} must stay on the full section", r);
         }

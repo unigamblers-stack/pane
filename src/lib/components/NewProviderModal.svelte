@@ -54,8 +54,8 @@
   import ConfirmDialog from './ConfirmDialog.svelte';
   import { notOllamaBody, notOllamaNotSavedMessage } from '$lib/utils/ollama';
 
-  type ProviderOption = 'anthropic' | 'openrouter' | 'ollama' | 'openclaw' | 'venice';
-  type ApiProviderOption = 'anthropic' | 'openrouter' | 'ollama' | 'venice';
+  type ProviderOption = 'anthropic' | 'openrouter' | 'ollama' | 'openclaw' | 'venice' | 'hashference';
+  type ApiProviderOption = 'anthropic' | 'openrouter' | 'ollama' | 'venice' | 'hashference';
 
   type ProviderRow = {
     id: ProviderOption;
@@ -71,6 +71,7 @@
     { id: 'ollama', logo: 'OL', name: 'Ollama', desc: 'Local server. No key, models run on this machine.' },
     { id: 'openclaw', logo: 'OC', name: 'OpenClaw', desc: 'Gateway pairing. One pairing per install.' },
     { id: 'venice', logo: 'VE', name: 'Venice', desc: 'API key. Your Venice API models. Get a key at venice.ai/settings/api' },
+    { id: 'hashference', logo: 'HF', name: 'Hashference', desc: 'API key. Your Hashference models. Get a key at hashference.com' },
   ];
 
   // Per-provider Step 2 config — copy VERBATIM from pc-c.jsx PcNewProvider2's
@@ -104,6 +105,12 @@
       hasApiKey: true,
       apiKeyHint: 'Get a key at venice.ai/settings/api',
       // Spec §28.5: Venice has no Base URL field — no default to prefill/discard.
+      hasBaseUrl: false,
+    },
+    hashference: {
+      hasApiKey: true,
+      apiKeyHint: 'Get a key at hashference.com',
+      // Fixed base URL (hashference.com/v1), same as Venice: no Base URL field.
       hasBaseUrl: false,
     },
   };
@@ -224,7 +231,7 @@
   let saveSuccess = $state(false);
 
   const isApiProvider = $derived(
-    selectedProvider === 'anthropic' || selectedProvider === 'openrouter' || selectedProvider === 'ollama' || selectedProvider === 'venice'
+    selectedProvider === 'anthropic' || selectedProvider === 'openrouter' || selectedProvider === 'ollama' || selectedProvider === 'venice' || selectedProvider === 'hashference'
   );
   const apiMeta = $derived(isApiProvider ? API_PROVIDER_META[selectedProvider as ApiProviderOption] : null);
   const canTest = $derived(
@@ -303,6 +310,9 @@
     } else if (selectedProvider === 'venice') {
       // ADR-0065 D8: validate via GET /api_keys/rate_limits (not /models)
       await invoke('validate_venice_key', { apiKey: apiKeyInput });
+    } else if (selectedProvider === 'hashference') {
+      // Validate via GET /account (not /models, which answers without a key).
+      await invoke('validate_hashference_key', { apiKey: apiKeyInput });
     }
   }
 
@@ -311,7 +321,7 @@
     resetStep2Result();
     testStatus = 'testing';
     try {
-      if (selectedProvider === 'anthropic' || selectedProvider === 'openrouter' || selectedProvider === 'venice') {
+      if (selectedProvider === 'anthropic' || selectedProvider === 'openrouter' || selectedProvider === 'venice' || selectedProvider === 'hashference') {
         await runApiProviderValidator();
       } else if (selectedProvider === 'ollama') {
         const result = (await invoke('ollama_probe_two_step', {
@@ -353,7 +363,7 @@
       // was typed, entirely independent of whether Test was ever clicked or what
       // it returned. Key providers (anthropic/openrouter/venice) now validate here
       // unconditionally before saving; ollama has no key to validate (unchanged).
-      if (selectedProvider === 'anthropic' || selectedProvider === 'openrouter' || selectedProvider === 'venice') {
+      if (selectedProvider === 'anthropic' || selectedProvider === 'openrouter' || selectedProvider === 'venice' || selectedProvider === 'hashference') {
         try {
           await runApiProviderValidator();
         } catch (e: any) {

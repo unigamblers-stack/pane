@@ -1236,6 +1236,24 @@ pub async fn ai_synthesize_memory(
                 .await?;
             response.response.text
         }
+        "hashference" => {
+            // Hashference uses the OpenAI-shaped client via its fixed base URL.
+            let provider_impl = OpenRouterProvider::with_base_url(
+                api_key,
+                super::openrouter::hashference_api_base(),
+                RequestOrigin::Hashference,
+            );
+            let request = ChatRequest {
+                messages,
+                model,
+                max_tokens: AI_TOOL_CALL_MAX_TOKENS,
+                temperature: AI_TOOL_CALL_TEMPERATURE,
+            };
+            let response: OpenRouterResponse = provider_impl
+                .chat_with_tools(request, None, Some(&db_state))
+                .await?;
+            response.response.text
+        }
         _ => return Err("Unsupported provider".to_string()),
     };
 
@@ -1347,6 +1365,7 @@ where
             AiProvider::OpenRouter { api_key } => ("openrouter", api_key.clone(), None),
             AiProvider::Anthropic { api_key } => ("anthropic", api_key.clone(), None),
             AiProvider::Venice { api_key, .. } => ("venice", api_key.clone(), None),
+            AiProvider::Hashference { api_key } => ("hashference", api_key.clone(), None),
             AiProvider::OpenClaw { base_url, token, .. } => {
                 ("openclaw", token.clone(), Some(base_url.clone()))
             }
@@ -8030,6 +8049,7 @@ async fn prepare_job_dispatch<R: tauri::Runtime>(
         AiProvider::OpenClaw { base_url, token, .. } => (token.clone(), Some(base_url.clone())),
         AiProvider::Ollama { .. } => (String::new(), None),
         AiProvider::Venice { api_key, .. } => (api_key.clone(), None),
+        AiProvider::Hashference { api_key } => (api_key.clone(), None),
         AiProvider::None => unreachable!("checked above"),
     };
 

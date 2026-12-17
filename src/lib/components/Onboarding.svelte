@@ -32,6 +32,7 @@
     openrouter: 'OpenRouter',
     anthropic: 'Anthropic',
     venice: 'Venice',
+    hashference: 'Hashference',
     ollama: 'Ollama',
   };
   
@@ -241,6 +242,8 @@
         // absent from this dispatch even though the provider card below already
         // sets connectProvider = 'venice'.
         await invoke('validate_venice_key', { apiKey: connectKey.trim() });
+      } else if (connectProvider === 'hashference') {
+        await invoke('validate_hashference_key', { apiKey: connectKey.trim() });
       } else if (connectProvider === 'ollama') {
         // Probe and branch — probeOllama() handles save on success and screen
         // routing on error. If it returns false the user is already on an error
@@ -255,7 +258,7 @@
       if (connectProvider !== 'ollama') {
         await invoke('ai_configure_and_save', {
           provider: connectProvider,
-          apiKey: (connectProvider === 'anthropic' || connectProvider === 'openrouter' || connectProvider === 'venice') ? connectKey.trim() : null,
+          apiKey: (connectProvider === 'anthropic' || connectProvider === 'openrouter' || connectProvider === 'venice' || connectProvider === 'hashference') ? connectKey.trim() : null,
           model: null,
           endpoint: null,
         });
@@ -654,6 +657,9 @@
         return true;
       } else if (connectProvider === 'venice') {
         await invoke('validate_venice_key', { apiKey: connectKey.trim() });
+        return true;
+      } else if (connectProvider === 'hashference') {
+        await invoke('validate_hashference_key', { apiKey: connectKey.trim() });
         return true;
       } else if (connectProvider === 'ollama') {
         const result: any = await invoke('ollama_probe_two_step', { endpoint: connectEndpoint.trim() });
@@ -1441,6 +1447,10 @@
               <span class="provider-name">Venice</span>
               <span class="provider-desc">Your Venice API models</span>
             </button>
+            <button class="provider-card" class:active={connectProvider === 'hashference'} onclick={() => connectProvider = 'hashference'}>
+              <span class="provider-name">Hashference</span>
+              <span class="provider-desc">Your Hashference models</span>
+            </button>
             <button class="provider-card" class:active={connectProvider === 'ollama'} onclick={() => connectProvider = 'ollama'}>
               <span class="provider-name">Ollama</span>
               <span class="provider-desc">Local models</span>
@@ -1454,7 +1464,7 @@
           {#if connectProvider !== 'ollama' && connectProvider !== 'openclaw'}
             <div class="connect-field">
               <label>API Key</label>
-              <input type="password" bind:value={connectKey} placeholder={connectProvider === 'openrouter' ? 'sk-or-v1-...' : 'sk-ant-...'} />
+              <input type="password" bind:value={connectKey} placeholder={connectProvider === 'openrouter' ? 'sk-or-v1-...' : connectProvider === 'hashference' ? 'Hashference API key' : 'sk-ant-...'} />
             </div>
           {:else}
             <div class="connect-field">

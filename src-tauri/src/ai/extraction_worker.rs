@@ -604,6 +604,9 @@ pub async fn start_extraction_worker(
             crate::ai::provider::AiProvider::Venice { api_key, .. } => {
                 ("venice".to_string(), api_key.clone(), None)
             }
+            crate::ai::provider::AiProvider::Hashference { api_key } => {
+                ("hashference".to_string(), api_key.clone(), None)
+            }
             _ => {
                 eprintln!("[EXTRACTION] Unsupported internal provider variant for extraction");
                 let conn = db.lock().unwrap();

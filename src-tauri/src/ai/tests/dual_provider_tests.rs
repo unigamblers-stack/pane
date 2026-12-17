@@ -493,6 +493,66 @@ mod tests {
             "Should error, not panic, when Venice-primary fallback has no key"
         );
     }
+
+    // ==================== Hashference as internal provider ====================
+
+    #[tokio::test]
+    #[serial(keychain_override)]
+    async fn test_get_internal_provider_hashference() {
+        let _kc = KeychainGuard::set();
+        let db = setup_test_db();
+        let conn = db.0.lock().unwrap();
+        set_ai_setting(&conn, "internal_provider", "hashference").unwrap();
+        crate::ai::credential_migration::write_hashference_key(&conn, "HF-internal-key")
+            .expect("write_hashference_key must succeed against MockKeychain");
+        drop(conn);
+
+        match get_internal_provider(&db).await {
+            Ok(AiProvider::Hashference { api_key }) => assert_eq!(api_key, "HF-internal-key"),
+            other => panic!("Expected Hashference provider, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    #[serial(keychain_override)]
+    async fn test_get_internal_provider_hashference_missing_key() {
+        let _kc = KeychainGuard::set();
+        let db = setup_test_db();
+        let conn = db.0.lock().unwrap();
+        set_ai_setting(&conn, "internal_provider", "hashference").unwrap();
+        drop(conn);
+        assert!(get_internal_provider(&db).await.is_err());
+    }
+
+    /// A Hashference-default install with internal_provider unset must still
+    /// resolve, or extraction and smart routing fail for Hashference-only users.
+    #[tokio::test]
+    #[serial(keychain_override)]
+    async fn test_get_internal_provider_hashference_fallback_from_primary() {
+        let _kc = KeychainGuard::set();
+        let db = setup_test_db();
+        let conn = db.0.lock().unwrap();
+        seed_default_agent(&conn, "hashference");
+        crate::ai::credential_migration::write_hashference_key(&conn, "HF-primary-fallback-key")
+            .expect("write_hashference_key must succeed against MockKeychain");
+        drop(conn);
+
+        match get_internal_provider(&db).await {
+            Ok(AiProvider::Hashference { api_key }) => assert_eq!(api_key, "HF-primary-fallback-key"),
+            other => panic!("Expected Hashference provider via Step 2 fallback, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    #[serial(keychain_override)]
+    async fn test_get_internal_provider_hashference_fallback_missing_key() {
+        let _kc = KeychainGuard::set();
+        let db = setup_test_db();
+        let conn = db.0.lock().unwrap();
+        seed_default_agent(&conn, "hashference");
+        drop(conn);
+        assert!(get_internal_provider(&db).await.is_err());
+    }
 }
 
 /// #2795: Integration test — round-trip through the real Tauri command entry

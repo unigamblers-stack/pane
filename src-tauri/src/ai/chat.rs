@@ -11554,6 +11554,29 @@ pub(crate) async fn run_agent_loop<R: tauri::Runtime>(inputs: AgentLoopInputs<R>
                     )
                     .await
                 }
+                // Hashference: same OpenAI-shaped streaming path as Venice, with its
+                // own base URL and RequestOrigin; no thread_id, no venice_parameters.
+                AiProvider::Hashference { api_key } => {
+                    let hashference_base = super::openrouter::hashference_api_base();
+                    super::openrouter::stream_openrouter(
+                        &app_handle,
+                        &sid,
+                        &api_key,
+                        &model,
+                        request_messages.clone(),
+                        &tools,
+                        Some(hashference_base.as_str()),
+                        super::openrouter::RequestOrigin::Hashference,
+                        None, // No thread_id for Hashference (§30.7.2)
+                        None, // No DB needed: plain TLS client, no gateway lookup
+                        CHAT_STREAM_TEMPERATURE,
+                        CHAT_STREAM_MAX_TOKENS,
+                        false,
+                        None,
+                        cancel.clone(),
+                    )
+                    .await
+                }
                 _ => Err(("Streaming not supported".to_string(), String::new())),
             };
 
@@ -11677,6 +11700,29 @@ pub(crate) async fn run_agent_loop<R: tauri::Runtime>(inputs: AgentLoopInputs<R>
                                 CHAT_STREAM_TEMPERATURE,
                                 CHAT_STREAM_MAX_TOKENS,
                                 *include_system_prompt,
+                                None,
+                                cancel.clone(),
+                            )
+                            .await
+                        }
+                        // Hashference: same OpenAI-shaped streaming path as Venice, with its
+                        // own base URL and RequestOrigin; no thread_id, no venice_parameters.
+                        AiProvider::Hashference { api_key } => {
+                            let hashference_base = super::openrouter::hashference_api_base();
+                            super::openrouter::stream_openrouter(
+                                &app_handle,
+                                &sid,
+                                &api_key,
+                                &model,
+                                request_messages.clone(),
+                                &tools,
+                                Some(hashference_base.as_str()),
+                                super::openrouter::RequestOrigin::Hashference,
+                                None, // No thread_id for Hashference (§30.7.2)
+                                None, // No DB needed: plain TLS client, no gateway lookup
+                                CHAT_STREAM_TEMPERATURE,
+                                CHAT_STREAM_MAX_TOKENS,
+                                false,
                                 None,
                                 cancel.clone(),
                             )
@@ -11829,6 +11875,29 @@ pub(crate) async fn run_agent_loop<R: tauri::Runtime>(inputs: AgentLoopInputs<R>
                                         CHAT_STREAM_TEMPERATURE,
                                         CHAT_STREAM_MAX_TOKENS,
                                         *include_system_prompt,
+                                        None,
+                                        cancel.clone(),
+                                    )
+                                    .await
+                                }
+                                // Hashference: same OpenAI-shaped streaming path as Venice, with its
+                                // own base URL and RequestOrigin; no thread_id, no venice_parameters.
+                                AiProvider::Hashference { api_key } => {
+                                    let hashference_base = super::openrouter::hashference_api_base();
+                                    super::openrouter::stream_openrouter(
+                                        &app_handle,
+                                        &sid,
+                                        &api_key,
+                                        &fallback_model,
+                                        request_messages.clone(),
+                                        &tools,
+                                        Some(hashference_base.as_str()),
+                                        super::openrouter::RequestOrigin::Hashference,
+                                        None,
+                                        None,
+                                        CHAT_STREAM_TEMPERATURE,
+                                        CHAT_STREAM_MAX_TOKENS,
+                                        false,
                                         None,
                                         cancel.clone(),
                                     )
@@ -13661,6 +13730,31 @@ pub(crate) async fn run_agent_loop<R: tauri::Runtime>(inputs: AgentLoopInputs<R>
                     .map(|(t, tc, m, sig)| (t, tc, m, sig))
                     .map_err(|e| e)
                 }
+                // Hashference: same OpenAI-shaped streaming path as Venice, with its
+                // own base URL and RequestOrigin; no thread_id, no venice_parameters.
+                AiProvider::Hashference { api_key } => {
+                    let hashference_base = super::openrouter::hashference_api_base();
+                    super::openrouter::stream_openrouter(
+                        &app_handle,
+                        &sid,
+                        &api_key,
+                        &model,
+                        summary_messages,
+                        &[],
+                        Some(hashference_base.as_str()),
+                        super::openrouter::RequestOrigin::Hashference,
+                        None, // No thread_id (§30.7.2)
+                        None,
+                        CHAT_STREAM_TEMPERATURE,
+                        CHAT_STREAM_MAX_TOKENS,
+                        false,
+                        None,
+                        cancel.clone(),
+                    )
+                    .await
+                    .map(|(t, tc, m, sig)| (t, tc, m, sig))
+                    .map_err(|e| e)
+                }
                 _ => Err((
                     "Streaming not supported for summary".to_string(),
                     String::new(),
@@ -14104,6 +14198,9 @@ pub async fn ai_chat_stream(
                                     AiProvider::Venice { api_key, .. } => {
                                         ("venice".to_string(), api_key.clone(), None)
                                     }
+                                    AiProvider::Hashference { api_key } => {
+                                        ("hashference".to_string(), api_key.clone(), None)
+                                    }
                                     _ => return None,
                                 };
                                 // ADR-0067 D2/D5 (Matt's ruling): this resolves the daily
@@ -14315,6 +14412,7 @@ pub async fn ai_chat_stream(
         AiProvider::OpenClaw { .. } => "openclaw",
         AiProvider::Ollama { .. } => "ollama",
         AiProvider::Venice { .. } => "venice",
+        AiProvider::Hashference { .. } => "hashference",
         AiProvider::None => "none",
     };
     let provider_label = if has_provider_override {
@@ -14950,6 +15048,7 @@ You are running on {}.",
         // ADR-0065 D1: Venice key is used like an OpenRouter key on the streaming path.
         // `openclaw_base_url` is None — Venice uses VENICE_API_BASE, set in the match arms below.
         AiProvider::Venice { api_key, .. } => (api_key.clone(), None),
+        AiProvider::Hashference { api_key } => (api_key.clone(), None),
         AiProvider::None => return Err("Streaming not supported for this provider".to_string()),
     };
 
@@ -15166,6 +15265,7 @@ pub(crate) fn resolve_default_agent_dispatch_tuple(
             ("openclaw", token.clone(), Some(base_url.clone()))
         }
         AiProvider::Venice { api_key, .. } => ("venice", api_key.clone(), None),
+        AiProvider::Hashference { api_key } => ("hashference", api_key.clone(), None),
         AiProvider::Ollama { .. } | AiProvider::None => ("none", String::new(), None),
     };
     // ADR-0067 D2/D5: never substitute cfg.agent_id here — this is the single
@@ -15990,6 +16090,7 @@ async fn maybe_compact_thread(
             AiProvider::Anthropic { api_key } => ("anthropic".to_string(), api_key.clone(), None, None),
             AiProvider::OpenRouter { api_key } => ("openrouter".to_string(), api_key.clone(), None, None),
             AiProvider::Venice { api_key, .. } => ("venice".to_string(), api_key.clone(), None, None),
+            AiProvider::Hashference { api_key } => ("hashference".to_string(), api_key.clone(), None, None),
             _ => {
                 eprintln!("[COMPACTION] Unsupported provider, loading existing summary");
                 return load_latest_summary(db_state, thread_id);

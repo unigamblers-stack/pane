@@ -297,8 +297,9 @@
     anthropic: 'Anthropic',
     ollama: 'Ollama',
     venice: 'Venice',
+    hashference: 'Hashference',
   };
-  const RUNTIME_TYPE_ORDER = ['openclaw', 'openrouter', 'anthropic', 'ollama', 'venice'];
+  const RUNTIME_TYPE_ORDER = ['openclaw', 'openrouter', 'anthropic', 'ollama', 'venice', 'hashference'];
   // C3 follow-up (#2587): deactivated legacy agents (is_active = 0 — e.g. `migrate_v83`'s
   // one-time deactivation of runtime_type IS NULL rows) are already excluded from every
   // picker surface (filterConnectedAgents' is_active gate, B5/C4) but the Agents tab itself
@@ -441,7 +442,7 @@
   // deliberately NOT in this list (it has no key, isn't a Provider Connection
   // credential, and keeps its own independent endpoint field below; always
   // offered regardless of connection state).
-  const INTERNAL_FEATURES_KEY_PROVIDER_TYPES = ['openrouter', 'anthropic', 'venice'];
+  const INTERNAL_FEATURES_KEY_PROVIDER_TYPES = ['openrouter', 'anthropic', 'venice', 'hashference'];
   let internalProviderOptions = $derived(
     settingsConnections.filter(c => INTERNAL_FEATURES_KEY_PROVIDER_TYPES.includes(c.runtime_type) && c.connected)
   );
@@ -1093,7 +1094,7 @@
         // is only ever written after a passing Save & Test, same invariant as
         // before).
         if (
-          internalProvider === 'openrouter' || internalProvider === 'anthropic' || internalProvider === 'venice' ||
+          internalProvider === 'openrouter' || internalProvider === 'anthropic' || internalProvider === 'venice' || internalProvider === 'hashference' ||
           (internalProvider === 'ollama' && internalConfiguredAt)
         ) {
           await loadInternalProviderModels(); // populate pickers from last-known-good saved state
@@ -1859,7 +1860,7 @@
       console.warn('[handleInternalProviderChange] Failed to persist provider change:', e);
     }
 
-    if (internalProvider === 'openrouter' || internalProvider === 'anthropic' || internalProvider === 'venice') {
+    if (internalProvider === 'openrouter' || internalProvider === 'anthropic' || internalProvider === 'venice' || internalProvider === 'hashference') {
       // #2641 D14 Commit 2: mark "configured this install" immediately — the
       // connection's key was already validated in Provider Connections, so
       // there is no separate test-then-save step left to gate this on.
@@ -1871,7 +1872,7 @@
         console.warn('[handleInternalProviderChange] Failed to set internal_configured_at:', e);
       }
       internalConnectionStatus = 'success';
-      const providerLabel = internalProvider === 'openrouter' ? 'OpenRouter' : internalProvider === 'anthropic' ? 'Anthropic' : 'Venice';
+      const providerLabel = internalProvider === 'hashference' ? 'Hashference' : internalProvider === 'openrouter' ? 'OpenRouter' : internalProvider === 'anthropic' ? 'Anthropic' : 'Venice';
       internalConnectionMessage = 'Connected to ' + providerLabel;
       await loadInternalProviderModels();
     }
@@ -2989,13 +2990,13 @@
             <div class="form-row">
               <div class="form-row-left">
                 <div class="form-row-label">Provider</div>
-                <div class="form-row-sublabel">Connect OpenRouter, Anthropic, or Venice above to use them here — no second key entry. Ollama needs no connection.</div>
+                <div class="form-row-sublabel">Connect OpenRouter, Anthropic, Venice, or Hashference above to use them here — no second key entry. Ollama needs no connection.</div>
               </div>
               <div class="form-row-right" style="flex:1;max-width:300px">
                 <select class="select-input" bind:value={internalProvider} onchange={handleInternalProviderChange}>
                   <option value="">Select a provider...</option>
                   {#each internalProviderOptions as opt}
-                    <option value={opt.runtime_type}>{opt.runtime_type === 'openrouter' ? 'OpenRouter' : opt.runtime_type === 'anthropic' ? 'Anthropic' : 'Venice'}</option>
+                    <option value={opt.runtime_type}>{opt.runtime_type === 'hashference' ? 'Hashference' : opt.runtime_type === 'openrouter' ? 'OpenRouter' : opt.runtime_type === 'anthropic' ? 'Anthropic' : 'Venice'}</option>
                   {/each}
                   <option value="ollama">Ollama</option>
                 </select>

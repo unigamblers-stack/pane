@@ -8,6 +8,8 @@ Format: [Semantic Versioning](https://semver.org/). Each entry includes the vers
 
 ## [Unreleased]
 
+- Hashference is now a provider. Add it under Settings, AI, New provider (or pick it during onboarding) with your Hashference API key, which Pane keeps in your system keychain. Pane loads the model list from Hashference, and Hashference agents work in chat, Captain & Crew, jobs, and as the Smart Features provider. Image generation and semantic search still use the other providers.
+- internal: New `hashference` runtime type: `AiProvider::Hashference`, `RequestOrigin::Hashference` on the OpenAI-shaped client against the fixed base `https://hashference.com/v1` (test override `PANE_TEST_HASHFERENCE_BASE_URL` in debug builds only), keychain account `ai_hashference_key`, key check via `GET /account`, models from `GET /models`, web tools allowed, no temperature or `cache_control` on the wire, 429 backoff shared with Venice.
 - The agent no longer offers three view tools: a Kanban switch that reported success and did nothing, a card filter that nothing listened for, and a Calendar opener. Asking the agent to open a project still opens it. Asking it to filter cards or open the calendar now gets an honest answer. (#907)
 - The Calendar page and its left-menu item are gone. Due dates and date pickers work as before; All Tasks and the board still show what is due. (#908)
 

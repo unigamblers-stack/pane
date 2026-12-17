@@ -228,12 +228,13 @@ describe('F — connections threaded into NewProviderModal (#2522 design polish 
     // not a modal-local stub. openrouter/ollama/venice (disconnected in FIVE_RUNTIMES)
     // remain selectable.
     const rows = Array.from(container.querySelectorAll('[role="radio"]'));
-    expect(rows.length).toBe(3);
+    expect(rows.length).toBe(4);
     expect(rows.some((r) => r.textContent?.includes('Anthropic'))).toBe(false);
     expect(rows.some((r) => r.textContent?.includes('OpenClaw'))).toBe(false);
     expect(rows.some((r) => r.textContent?.includes('OpenRouter'))).toBe(true);
     expect(rows.some((r) => r.textContent?.includes('Ollama'))).toBe(true);
     expect(rows.some((r) => r.textContent?.includes('Venice'))).toBe(true);
+    expect(rows.some((r) => r.textContent?.includes('Hashference'))).toBe(true);
   });
 });
 

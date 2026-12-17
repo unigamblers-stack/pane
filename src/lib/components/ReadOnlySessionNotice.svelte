@@ -33,6 +33,7 @@
     anthropic: 'Anthropic',
     ollama: 'Ollama',
     venice: 'Venice',
+    hashference: 'Hashference',
   };
   let providerLabel = $derived(PROVIDER_LABELS[provider] ?? provider);
   let causeLabel = $derived(reason === 'provider' ? `Open ${providerLabel} connection` : `Open ${agent.name}`);
